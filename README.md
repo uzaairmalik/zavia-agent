@@ -3,7 +3,7 @@
 A small, friendly, ready-to-use agent for the **Zavia blog**
 ([zaviamagazine.dev](https://zaviamagazine.dev)).
 
-It does eleven useful jobs, and nothing else:
+It does twelve useful jobs, and nothing else:
 
 1. **Health check** — is the site up? (homepage, sitemap, API)
 2. **Publish / update articles** — from a Markdown file or a JSON file
@@ -16,6 +16,7 @@ It does eleven useful jobs, and nothing else:
 9. **Sitemap liveness check** — every URL in the sitemap fetched, so dead pages (articles lost from the database that Google still links to) get found in one run
 10. **Crawl-files check** — `/robots.txt` and `/llms.txt`, the files crawlers read before anything else: a robots.txt that blocks every crawler would stop Google crawling the whole site, so that is a failure; a missing robots.txt, a robots.txt with no Sitemap line, or a missing llms.txt are warnings
 11. **Pages check** — every non-article page in the sitemap (the tools pages, the games, the guides, the Quran pages, the homepage) for title, meta description, H1 count and canonical — the pages the article checks never see, so a game page with no meta description or five H1s finally shows up
+12. **Noindex check** — every URL in the sitemap, checked for a `noindex` tag: a page that tells Google not to index it never ranks, even though the sitemap lists it — usually a tag left over from when the page was a draft
 
 Built for Uzair (BCS student, Pakistan). Simple English, a little Roman
 Urdu where natural, and it never crashes on a bad input — it explains
@@ -69,6 +70,7 @@ python -m zavia_agent.cli
  13  Sitemap liveness check (every URL in the sitemap — find dead pages)
  14  Crawl-files check (/robots.txt + /llms.txt — what crawlers read first)
  15  Pages check (every non-article page in the sitemap — tools, games, guides, Quran)
+ 16  Noindex check (sitemap pages that tell Google NOT to index them)
   0  Exit
 =============================================
 ```
@@ -89,6 +91,7 @@ python -m zavia_agent.cli --links   # scan the homepage's links
 python -m zavia_agent.cli --sitemap-check   # every URL in the sitemap, find the dead ones
 python -m zavia_agent.cli --crawl-check   # /robots.txt + /llms.txt, the files crawlers read first
 python -m zavia_agent.cli --pages-check   # every non-article page in the sitemap: title, meta description, H1, canonical
+python -m zavia_agent.cli --noindex-check   # every URL in the sitemap: find the ones that tell Google NOT to index them
 python -m zavia_agent.cli --junk
 python -m zavia_agent.cli --list
 python -m zavia_agent.cli --publish examples/sample-article.md
@@ -180,7 +183,9 @@ title problems (over 60 chars or under 30) and images missing alt text
 as issues, so a shortened title or a described picture shows up as
 "improved" the same way. It also tracks pictures inside the article
 body that do not load as issues, so a fixed image link shows up as
-"improved" the same way. Exit code is 1 when any article fails (missing title,
+"improved" the same way. It also tracks `noindex` tags — an article
+or a non-article page in the sitemap that tells Google not to index
+it — so removing the tag shows up as "improved" the same way. Exit code is 1 when any article fails (missing title,
 canonical, or a 404), so you can run it in a script. It takes about a
 minute or two (one quick request per article, plus one more per article
 to check its preview picture actually loads).
@@ -334,6 +339,35 @@ a fixed page shows up as "improved" in the next report. It takes
 about a minute (one quick request per page). The dashboard has the
 same check as a button in its SEO card.
 
+### Noindex check (every URL in the sitemap)
+
+```bash
+python -m zavia_agent.cli --noindex-check
+# Noindex check — fetching every URL in the sitemap and looking for a noindex tag...
+#   ... 25/203 checked
+# Checked 203 URL(s) in the sitemap; none tells Google not to index it.
+```
+
+A page listed in the sitemap tells Google "index this page" — but if
+the page itself carries a `<meta name="robots" content="noindex">`
+tag (or a `googlebot` one, or `content="none"`), Google drops it from
+search results and the sitemap entry just wastes crawl budget. That
+contradiction is usually an accident: a page that was `noindex`ed
+while it was a draft, then published without removing the tag. This
+check fetches every URL in the sitemap and lists the ones that say
+`noindex`. It is also wired into every article check, every
+non-article page check and the `--seo-report` audit, so a noindexed
+article or tools page shows up there too — and removing the tag
+shows as "improved" in the next report. A page that could not be
+fetched is reported as "could not be checked", not noindexed, and a
+page that does not return 200 is skipped (its tag does not matter —
+the page is already broken, and the liveness check reports that).
+Fix a noindexed page by removing the `noindex` tag, or by removing
+the page from the sitemap if it should stay hidden. Exit code is 1
+when any sitemap URL tells Google not to index it, so you can run it
+in a script. It takes about a minute (one quick request per URL).
+The dashboard has the same check as a button in its SEO card.
+
 ### Web dashboard
 
 ```bash
@@ -343,7 +377,7 @@ python -m zavia_agent.web
 
 Home page shows site health + article count, a form to publish an
 article, and buttons to run the SEO check, the sitemap liveness
-check, the crawl-files check and the pages check.
+check, the crawl-files check, the pages check and the noindex check.
 
 ### Smoke test (no token needed)
 

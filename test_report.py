@@ -72,6 +72,7 @@ def _counts(**overrides):
         "image_alt_issues": 0,
         "broken_image_issues": 0,
         "junk_articles": 0,
+        "noindex_issues": 0,
         "total_issues": 0,
         "fail_issues": 0,
         "warn_issues": 0,

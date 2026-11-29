@@ -20,8 +20,9 @@ from zavia_agent.client import ZaviaClient, ZaviaError
 from zavia_agent.report import write_seo_report
 from zavia_agent.seo import (_article_word_count, _h1_count, _parse_robots,
                              check_article, check_crawl_files, check_page,
-                             check_sitemap_live, check_sitemap_pages,
-                             check_sitemap_seo, find_duplicate_meta)
+                             check_sitemap_live, check_sitemap_noindex,
+                             check_sitemap_pages, check_sitemap_seo,
+                             find_duplicate_meta)
 
 
 def main():
@@ -792,6 +793,147 @@ def main():
     except Exception as exc:
         ok, detail = False, f"{type(exc).__name__}: {exc}"
     results.append(("Non-article pages check (offline synthetic pages + live sample)", ok, detail))
+
+    # 16. Noindex check (Day 16 — offline synthetic pages + a fake
+    # sitemap, no network, plus a small live sample). A robots meta
+    # tag saying noindex (or a googlebot one, or content="none", or
+    # the attributes in the other order — content before name) is
+    # flagged with its source, and warns that the page will be
+    # dropped from search results — but the page still loads, so it
+    # is a warning, not a failure. "index, follow" and no meta tag
+    # at all are clean. The sitemap sweep flags only the 200 pages
+    # that say noindex: a 404 page is skipped (its tag does not
+    # matter — the page is already broken) and a fetch that fails
+    # outright is unchecked (unknown, not noindexed). Progress is
+    # called once per URL.
+    try:
+        class _FakeNoindexArticleClient:
+            def __init__(self, html_text):
+                self._html = html_text
+
+            def get_article(self, slug):
+                return {"slug": slug, "url": "https://zaviamagazine.dev/article/" + slug,
+                        "status": 200, "title": "Fake Article About Learning Python Fast", "html": self._html}
+
+        class _FakeNoindexResp:
+            def __init__(self, status, text=""):
+                self.status_code = status
+                self.text = text
+
+        class _FakeNoindexSession:
+            def __init__(self, answers):
+                self._answers = answers
+
+            def get(self, url, timeout=None):
+                answer = self._answers.get(url)
+                if isinstance(answer, Exception):
+                    raise answer
+                status, text = answer
+                return _FakeNoindexResp(status, text)
+
+        class _FakeNoindexSitemapClient:
+            def __init__(self, urls, answers):
+                self.base_url = "https://zaviamagazine.dev"
+                self.session = _FakeNoindexSession(answers)
+                self._urls = urls
+
+            def get_sitemap_urls(self):
+                return list(self._urls)
+
+        def _noindex_page(robots_meta="", canonical="https://zaviamagazine.dev/article/fake"):
+            head = ("<html><head><title>Fake Article About Learning Python Fast</title>"
+                    f'<link rel="canonical" href="{canonical}">'
+                    '<meta name="description" content="A fine description that is long enough to pass the fifty character minimum.">'
+                    '<meta property="og:title" content="Fake Article">'
+                    '<meta property="og:description" content="A fine description.">'
+                    '<meta property="og:image" content="https://example.com/fake.jpg">'
+                    '<meta property="og:image:alt" content="A fake picture.">'
+                    '<meta name="twitter:card" content="summary_large_image">'
+                    '<script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting",'
+                    '"headline":"Fake Article","datePublished":"2026-11-25T00:00:00Z",'
+                    '"author":{"@type":"Person","name":"Uzair Malik"},'
+                    '"image":"https://example.com/fake.jpg"}</script>')
+            if robots_meta:
+                head += robots_meta
+            return head + "</head><body><h1>Fake Article</h1><article><p>" + "word " * 350 + "</p></article></body></html>"
+
+        robots_noindex = check_article(
+            _FakeNoindexArticleClient(_noindex_page('<meta name="robots" content="noindex, follow">')), "fake")
+        googlebot_noindex = check_article(
+            _FakeNoindexArticleClient(_noindex_page('<meta name="googlebot" content="noindex">')), "fake")
+        reversed_attrs = check_article(
+            _FakeNoindexArticleClient(_noindex_page('<meta content="noindex" name="robots">')), "fake")
+        none_noindex = check_article(
+            _FakeNoindexArticleClient(_noindex_page('<meta name="robots" content="none">')), "fake")
+        index_follow = check_article(
+            _FakeNoindexArticleClient(_noindex_page('<meta name="robots" content="index, follow">')), "fake")
+        no_meta = check_article(
+            _FakeNoindexArticleClient(_noindex_page()), "fake")
+        base = "https://zaviamagazine.dev"
+        good_url = base + "/tools/good-tool"
+        noindex_url = base + "/tools/noindex-tool"
+        dead_url = base + "/tools/dead-tool"
+        timeout_url = base + "/tools/timeout-tool"
+        pages = {
+            good_url: (200, _noindex_page("", canonical=good_url)),
+            noindex_url: (200, _noindex_page('<meta name="robots" content="noindex, follow">', canonical=noindex_url)),
+            dead_url: (404, ""),
+            timeout_url: ConnectionError("boom"),
+        }
+        page_client = _FakeNoindexSitemapClient(list(pages), pages)
+        good_page = check_page(page_client, good_url)
+        noindex_page = check_page(page_client, noindex_url)
+        sitemap_urls = [good_url, noindex_url, dead_url, timeout_url]
+        sweep_client = _FakeNoindexSitemapClient(sitemap_urls, pages)
+        seen = []
+        sweep = check_sitemap_noindex(sweep_client, progress=lambda d, t: seen.append((d, t)))
+        clean = check_sitemap_noindex(_FakeNoindexSitemapClient([good_url], pages))
+        offline_ok = (
+            robots_noindex["noindex_found"] and robots_noindex["noindex_source"] == 'meta name="robots"'
+            and robots_noindex["ok"] and len(robots_noindex["warnings"]) == 1
+            and any("tells Google not to index it" in w for w in robots_noindex["warnings"])
+            and googlebot_noindex["noindex_found"]
+            and googlebot_noindex["noindex_source"] == 'meta name="googlebot"'
+            and reversed_attrs["noindex_found"]
+            and reversed_attrs["noindex_source"] == 'meta name="robots"'
+            and none_noindex["noindex_found"]
+            and not index_follow["noindex_found"] and index_follow["noindex_source"] is None
+            and not index_follow["warnings"]
+            and not no_meta["noindex_found"] and not no_meta["warnings"]
+            and good_page["ok"] and not good_page["noindex_found"] and not good_page["warnings"]
+            and noindex_page["ok"] and noindex_page["noindex_found"]
+            and len(noindex_page["warnings"]) == 1
+            and any("tells Google not to index it" in w for w in noindex_page["warnings"])
+            and sweep["total_urls"] == 4 and len(sweep["checked"]) == 2
+            and sweep["noindexed"] == [{"url": noindex_url, "source": 'meta name="robots"'}]
+            and sweep["skipped"] == [{"url": dead_url, "status": 404}]
+            and len(sweep["unchecked"]) == 1 and sweep["unchecked"][0]["url"] == timeout_url
+            and not sweep["ok"] and len(seen) == 4 and seen[-1] == (4, 4)
+            and clean["ok"] and clean["noindexed"] == [] and len(clean["checked"]) == 1
+        )
+        detail_offline = (f"robots noindex: found={robots_noindex['noindex_found']}, source={robots_noindex['noindex_source']}, warnings={len(robots_noindex['warnings'])}; "
+                          f"googlebot: found={googlebot_noindex['noindex_found']}; "
+                          f"reversed attrs: found={reversed_attrs['noindex_found']}; "
+                          f"none: found={none_noindex['noindex_found']}; "
+                          f"index,follow: found={index_follow['noindex_found']}, warnings={len(index_follow['warnings'])}; "
+                          f"no meta: found={no_meta['noindex_found']}, warnings={len(no_meta['warnings'])}; "
+                          f"page: good ok={good_page['ok']}, noindex warnings={len(noindex_page['warnings'])}; "
+                          f"sweep: checked={len(sweep['checked'])}, noindexed={len(sweep['noindexed'])}, "
+                          f"skipped={len(sweep['skipped'])}, unchecked={len(sweep['unchecked'])}")
+        # Live sample: the first 5 URLs in the real sitemap.
+        try:
+            live = check_sitemap_noindex(client, limit=5)
+            live_ok = (live["total_urls"] == 5 and len(live["checked"]) + len(live["skipped"]) + len(live["unchecked"]) == 5
+                       and all(isinstance(c["noindex_found"], bool) for c in live["checked"])
+                       and isinstance(live["ok"], bool))
+            detail = detail_offline + (f"; live sample: {live['total_urls']} URLs checked, "
+                                       f"{len(live['noindexed'])} noindexed, {len(live['unchecked'])} unchecked")
+            ok = offline_ok and live_ok
+        except ZaviaError as exc:
+            ok, detail = False, detail_offline + f"; live sample failed: {exc}"
+    except Exception as exc:
+        ok, detail = False, f"{type(exc).__name__}: {exc}"
+    results.append(("Noindex check (offline synthetic pages + fake sitemap + live sample)", ok, detail))
 
     print("Zavia agent — smoke test (no token needed)")
     print("-" * 55)

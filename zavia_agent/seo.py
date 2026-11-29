@@ -36,7 +36,13 @@
   URL is actually fetched, because a picture that 404s shows readers
   a broken image. A picture whose fetch fails outright (timeout, DNS,
   ...) is "could not be checked", not broken — the same rule as the
-  og:image check. Both are warnings, not failures.
+  og:image check. Both are warnings, not failures. And it checks
+  for a noindex tag: an article in the sitemap that tells Google NOT
+  to index it (a <meta name="robots" content="noindex"> tag) is a
+  contradiction — the sitemap says "index this page" while the page
+  says "do not index me", so Google drops it from search results.
+  That is a warning, not a failure — the article loads, it just
+  never ranks.
 - check_articles(slugs): same checks for several slugs at once.
 - check_sitemap_seo(): same checks for EVERY article in the sitemap
   (a weekly sweep — no slug list to type).
@@ -44,9 +50,19 @@
   description, H1 count, canonical) for one NON-article page — a
   tools, games, guides or Quran page. Every check so far was
   article-only, so a game page with no meta description or five H1s
-  went unnoticed.
+  went unnoticed. It also flags a noindex tag, the same as
+  check_article() — a tools page in the sitemap that tells Google
+  not to index it never ranks.
 - check_sitemap_pages(): the same checks for EVERY non-article URL
   in the sitemap (no list to type).
+- check_sitemap_noindex(): fetch EVERY URL in the sitemap and list
+  the ones that tell Google NOT to index them (a noindex tag in a
+  robots meta tag) — the sitemap says "index this page" while the
+  page says "do not index me", so Google drops it from search
+  results. A page that could not be fetched is "unchecked", not
+  noindexed, and a non-200 page is skipped (its noindex tag, if
+  any, does not matter — the page is already broken or redirected,
+  and the liveness check reports that).
 - find_duplicate_meta(results): titles / meta descriptions shared by
   more than one article — Google shows the same title/snippet for
   both, so each article needs its own. Used by the bulk check and the
@@ -125,6 +141,41 @@ OG_IMAGE_RE = re.compile(r'<meta[^>]+property=["\']og:image["\'][^>]*>', re.IGNO
 OG_IMAGE_ALT_RE = re.compile(r'<meta[^>]+property=["\']og:image:alt["\'][^>]*>', re.IGNORECASE)
 TWITTER_CARD_RE = re.compile(r'<meta[^>]+name=["\']twitter:card["\'][^>]*>', re.IGNORECASE)
 CONTENT_RE = re.compile(r'content=["\']([^"\']*)["\']', re.IGNORECASE)
+# Noindex (Day 16): <meta name="robots" ...> / <meta name="googlebot" ...>
+# tags that tell Google not to index the page. Attribute order varies
+# (name first or content first), so the <meta> tags are found first
+# and the name/content attributes read out of each one.
+META_TAG_RE = re.compile(r'<meta\b[^>]*>', re.IGNORECASE)
+META_NAME_RE = re.compile(r'\bname\s*=\s*["\']([^"\']*)["\']', re.IGNORECASE)
+
+
+def _robots_meta_noindex(html_text):
+    """(found, source) — does the page tell crawlers NOT to index it?
+
+    Reads every <meta name="robots" ...> and <meta name="googlebot" ...>
+    tag and checks the content value for a "noindex" token (or "none",
+    which means noindex + nofollow). "index, follow" is fine and is
+    not flagged. Returns (False, None) when no such tag is found.
+
+    A page in the sitemap that says noindex is a contradiction: the
+    sitemap tells Google "index this page" while the page says "do
+    not index me" — Google drops it from search results and the
+    sitemap entry wastes crawl budget.
+
+    This reads the page's meta tags only — a noindex set only via
+    the X-Robots-Tag HTTP response header is not seen here.
+    """
+    for tag in META_TAG_RE.findall(html_text or ""):
+        name = META_NAME_RE.search(tag)
+        if name is None or name.group(1).strip().lower() not in ("robots", "googlebot"):
+            continue
+        content = CONTENT_RE.search(tag)
+        if content is None:
+            continue
+        tokens = [t.strip().lower() for t in re.split(r"[,\s]+", content.group(1)) if t.strip()]
+        if "noindex" in tokens or "none" in tokens:
+            return True, f'meta name="{name.group(1).strip().lower()}"'
+    return False, None
 # Structured data (Day 11): JSON-LD blocks in <script> tags. Zavia
 # writes one block per page (BlogPosting, BreadcrumbList, and a
 # @graph with Organization/WebSite), so a page can hold several.
@@ -546,6 +597,14 @@ def check_article(client, slug):
       session cannot fetch pictures at all, so no claim is made
       either way and no warning is given.
 
+    Noindex warnings (Day 16) — also warnings, not failures:
+    - The article is in the sitemap but its page carries a
+      <meta name="robots" content="noindex"> tag (or a googlebot one,
+      or content="none") — the sitemap says "index this page" while
+      the page says "do not index me", so Google drops it from
+      search results. Fix it by removing the noindex tag, or by
+      removing the article from the sitemap.
+
     Returns a dict:
     {
       "slug": str, "url": str, "status": int|None,
@@ -585,6 +644,8 @@ def check_article(client, slug):
       "schema_date_published_found": bool,
       "schema_author_found": bool,
       "schema_image_found": bool,
+      "noindex_found": bool,   # a robots/googlebot meta tag says noindex
+      "noindex_source": str|None,   # e.g. 'meta name="robots"'
       "warnings": [str, ...],   # missing description / OG tags / bad canonical / odd description length / H1 / thin content / preview image / structured data (not fatal)
       "ok": bool, "summary": str,
     }
@@ -666,6 +727,8 @@ def check_article(client, slug):
     h1_count = _h1_count(html_text)
     word_count = _article_word_count(html_text)
     schema = _structured_data(html_text)
+    # Noindex (Day 16): a robots/googlebot meta tag saying noindex.
+    noindex_found, noindex_source = _robots_meta_noindex(html_text)
     # Title length (Day 12): counted after unescaping entities, so
     # &#x27; counts as one character, not six — same as the meta
     # description length. 0 when there is no title to measure.
@@ -771,6 +834,12 @@ def check_article(client, slug):
                     missing_fields.append("image")
                 if missing_fields:
                     warnings.append(f"structured data is missing {', '.join(missing_fields)} — Google's article rich result needs these")
+        # Noindex (Day 16): the article is in the sitemap, so it
+        # should be indexed — a noindex tag tells Google to drop it
+        # from search results. A warning, not a failure: the article
+        # loads, it just never ranks.
+        if noindex_found:
+            warnings.append(f"this article tells Google not to index it ({noindex_source} says noindex) — Google will drop it from search results; remove the noindex tag, or remove the article from the sitemap")
     ok = info["status"] == 200 and title_found and canonical is not None
     if info["status"] == 404:
         summary = f"Article '{slug}' is a 404 (not found)."
@@ -822,6 +891,8 @@ def check_article(client, slug):
         "schema_date_published_found": schema["schema_date_published_found"],
         "schema_author_found": schema["schema_author_found"],
         "schema_image_found": schema["schema_image_found"],
+        "noindex_found": noindex_found,
+        "noindex_source": noindex_source,
         "warnings": warnings,
         "ok": ok,
         "summary": summary,
@@ -918,6 +989,8 @@ def _failed_result(slug, exc):
         "schema_date_published_found": False,
         "schema_author_found": False,
         "schema_image_found": False,
+        "noindex_found": False,
+        "noindex_source": None,
         "warnings": [], "ok": False,
         "summary": f"Article '{slug}' could not be checked: {exc}",
     }
@@ -1069,6 +1142,9 @@ def check_page(client, url, timeout=10):
     - Exactly one <h1> heading.
     - Canonical present, pointing at this page's own path on a Zavia
       host (either host is fine — only the path has to match).
+    - No noindex tag: a page in the sitemap that tells Google not to
+      index it (a <meta name="robots" content="noindex"> tag) never
+      ranks — remove the tag, or remove the page from the sitemap.
 
     A non-200 status, a missing title or a missing canonical is a
     failure (ok False, exit 1); everything else is a warning — the
@@ -1085,6 +1161,8 @@ def check_page(client, url, timeout=10):
       "description": str, "description_full": str,
       "description_found": bool, "description_length": int,
       "h1_count": int,
+      "noindex_found": bool,   # a robots/googlebot meta tag says noindex
+      "noindex_source": str|None,   # e.g. 'meta name="robots"'
       "warnings": [str, ...],
       "ok": bool, "summary": str,
     }
@@ -1104,7 +1182,8 @@ def check_page(client, url, timeout=10):
             "canonical_matches": False, "canonical_host_ok": True,
             "description": "", "description_full": "",
             "description_found": False, "description_length": 0,
-            "h1_count": 0, "warnings": [], "ok": False,
+            "h1_count": 0, "noindex_found": False, "noindex_source": None,
+            "warnings": [], "ok": False,
             "summary": f"Page {url} could not be checked: {str(exc)[:120]}",
         }
     title = ""
@@ -1138,6 +1217,8 @@ def check_page(client, url, timeout=10):
             description_found = bool(description)
     description_length = len(html.unescape(description)) if description_found else 0
     h1_count = _h1_count(html_text or "")
+    # Noindex (Day 16): a robots/googlebot meta tag saying noindex.
+    noindex_found, noindex_source = _robots_meta_noindex(html_text or "")
     warnings = []
     if status == 200:
         if canonical is not None:
@@ -1160,6 +1241,12 @@ def check_page(client, url, timeout=10):
             warnings.append("no <h1> heading — Google uses the H1 to understand what the page is about")
         elif h1_count > 1:
             warnings.append(f"{h1_count} <h1> headings — a page should have exactly one")
+        # Noindex (Day 16): the page is in the sitemap, so it should
+        # be indexed — a noindex tag tells Google to drop it from
+        # search results. A warning, not a failure: the page loads,
+        # it just never ranks.
+        if noindex_found:
+            warnings.append(f"this page tells Google not to index it ({noindex_source} says noindex) — Google will drop it from search results; remove the noindex tag, or remove the page from the sitemap")
     ok = status == 200 and title_found and canonical is not None
     if status == 404:
         summary = f"Page {url} is a 404 (not found)."
@@ -1189,6 +1276,8 @@ def check_page(client, url, timeout=10):
         "description_found": description_found,
         "description_length": description_length,
         "h1_count": h1_count,
+        "noindex_found": noindex_found,
+        "noindex_source": noindex_source,
         "warnings": warnings,
         "ok": ok,
         "summary": summary,
@@ -1205,7 +1294,8 @@ def _failed_page_result(url, exc):
         "canonical_matches": False, "canonical_host_ok": True,
         "description": "", "description_full": "",
         "description_found": False, "description_length": 0,
-        "h1_count": 0, "warnings": [], "ok": False,
+        "h1_count": 0, "noindex_found": False, "noindex_source": None,
+        "warnings": [], "ok": False,
         "summary": f"Page {url} could not be checked: {exc}",
     }
 
@@ -1273,6 +1363,94 @@ def check_sitemap_pages(client=None, limit=250, progress=None):
         "warned": len(warned),
         "failed_urls": [r["url"] for r in failed],
         "warned_urls": [r["url"] for r in warned],
+        "ok": ok,
+        "summary": "; ".join(parts) + ".",
+    }
+
+
+def check_sitemap_noindex(client=None, limit=400, timeout=10, progress=None):
+    """Check EVERY URL in the sitemap for a noindex tag.
+
+    A page listed in the sitemap tells Google "index this page" —
+    but if the page itself carries a <meta name="robots"
+    content="noindex"> tag (or a googlebot one, or content="none"),
+    Google drops it from search results and the sitemap entry just
+    wastes crawl budget. That contradiction is usually an accident:
+    a page that was noindexed while it was a draft, then published
+    without removing the tag.
+
+    Only pages that return 200 are checked for the tag. A page that
+    returns something else is skipped, not flagged — its noindex
+    tag, if any, does not matter (the page is already broken or
+    redirected, and the liveness check reports that). A page whose
+    fetch fails outright (timeout, DNS, ...) is "unchecked" — its
+    noindex status is unknown, not noindexed (the same rule as the
+    og:image and broken-image checks, so a slow page does not cry
+    wolf).
+
+    limit: max URLs to check (the sitemap holds ~300 URLs; the cap
+    keeps a bad day quick). progress: optional callback called as
+    progress(done, total) after each URL.
+
+    Returns a dict:
+    {
+      "total_urls": int,
+      "checked": [{"url": str, "noindex_found": bool, "noindex_source": str|None}, ...],
+      "noindexed": [{"url": str, "source": str}, ...],   # 200 pages that say noindex
+      "skipped": [{"url": str, "status": int}, ...],   # non-200 pages (not checked for the tag)
+      "unchecked": [{"url": str, "error": str}, ...],   # fetch failed (unknown, not noindex)
+      "ok": bool,   # True when no sitemap URL carries a noindex tag
+      "summary": str,
+    }
+    """
+    client = client or ZaviaClient()
+    urls = client.get_sitemap_urls()
+    urls = urls[:limit]
+    checked = []
+    noindexed = []
+    skipped = []
+    unchecked = []
+    for i, url in enumerate(urls, 1):
+        try:
+            # Plain session GET (no client retries — a URL that needs
+            # three attempts is slow enough to count as broken anyway,
+            # and a retry would hide a flapping database).
+            resp = client.session.get(url, timeout=timeout)
+            status, html_text = resp.status_code, resp.text
+        except Exception as exc:  # network error, timeout, DNS, ...
+            unchecked.append({"url": url, "error": str(exc)[:120]})
+            if progress:
+                progress(i, len(urls))
+            continue
+        if status != 200:
+            # A 404 (or redirect, or 500) page's noindex tag, if any,
+            # does not matter — the page is already broken, and the
+            # liveness check is the one that reports it.
+            skipped.append({"url": url, "status": status})
+            if progress:
+                progress(i, len(urls))
+            continue
+        found, source = _robots_meta_noindex(html_text)
+        checked.append({"url": url, "noindex_found": found, "noindex_source": source})
+        if found:
+            noindexed.append({"url": url, "source": source})
+        if progress:
+            progress(i, len(urls))
+    ok = not noindexed
+    if noindexed:
+        parts = [f"Checked {len(urls)} URL(s) in the sitemap; {len(noindexed)} tell Google not to index them"]
+    else:
+        parts = [f"Checked {len(urls)} URL(s) in the sitemap; none tells Google not to index it"]
+    if skipped:
+        parts.append(f"{len(skipped)} skipped (did not return 200)")
+    if unchecked:
+        parts.append(f"{len(unchecked)} could not be checked")
+    return {
+        "total_urls": len(urls),
+        "checked": checked,
+        "noindexed": noindexed,
+        "skipped": skipped,
+        "unchecked": unchecked,
         "ok": ok,
         "summary": "; ".join(parts) + ".",
     }

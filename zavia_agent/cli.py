@@ -16,6 +16,7 @@ Or run one job directly (no menu):
     python -m zavia_agent.cli --sitemap-check
     python -m zavia_agent.cli --crawl-check
     python -m zavia_agent.cli --pages-check
+    python -m zavia_agent.cli --noindex-check
     python -m zavia_agent.cli --list
     python -m zavia_agent.cli --publish examples/sample-article.md
     python -m zavia_agent.cli --update update.json
@@ -36,8 +37,8 @@ from .report import (compare_reports, default_report_path, load_previous_state,
                      run_audit, write_report, write_seo_report)
 from .seo import (check_article, check_articles, check_crawl_files,
                    check_links, check_sitemap, check_sitemap_live,
-                   check_sitemap_pages, check_sitemap_seo,
-                   find_junk_articles)
+                   check_sitemap_noindex, check_sitemap_pages,
+                   check_sitemap_seo, find_junk_articles)
 
 
 # ---------------------------------------------------------------- front-matter
@@ -346,6 +347,35 @@ def do_pages_check(client):
     return report
 
 
+def do_noindex_check(client):
+    """Check every URL in the sitemap for a noindex tag; print each one.
+
+    Returns the report dict (so --noindex-check can exit non-zero
+    when a sitemap URL tells Google not to index it).
+    """
+    print("\nNoindex check — fetching every URL in the sitemap and looking for a noindex tag...")
+    print("This takes a minute or so — one quick request per URL.")
+
+    def _progress(done, total):
+        if done % 25 == 0 or done == total:
+            print(f"  ... {done}/{total} checked")
+
+    report = check_sitemap_noindex(client, progress=_progress)
+    print("\n" + report["summary"])
+    if report["noindexed"]:
+        print("Noindexed pages (fix these — Google drops them from search results):")
+        for item in report["noindexed"]:
+            print(f"  - {item['url']}  ({item['source']} says noindex)")
+        print("\nFix a noindexed page by removing the noindex tag (it was "
+              "probably left over from when the page was a draft), or by "
+              "removing the page from the sitemap if it should stay hidden.")
+    if report["unchecked"]:
+        print("Could not be checked (unknown, not noindexed):")
+        for item in report["unchecked"]:
+            print(f"  - {item['url']}  ({item['error']})")
+    return report
+
+
 def do_config(client):
     print("\nConfig / status")
     print(f"  Site (base URL): {client.base_url}")
@@ -417,6 +447,7 @@ MENU = """
  13  Sitemap liveness check (every URL in the sitemap — find dead pages)
  14  Crawl-files check (/robots.txt + /llms.txt — what crawlers read first)
  15  Pages check (every non-article page in the sitemap — tools, games, guides, Quran)
+ 16  Noindex check (sitemap pages that tell Google NOT to index them)
   0  Exit
 =============================================
 """
@@ -478,8 +509,10 @@ def interactive(client):
                 do_crawl_files(client)
             elif choice == "15":
                 do_pages_check(client)
+            elif choice == "16":
+                do_noindex_check(client)
             else:
-                print(f"'{choice}' is not on the menu. Pick a number 0-15.")
+                print(f"'{choice}' is not on the menu. Pick a number 0-16.")
         except FileNotFoundError as exc:
             print(f"\nFile not found: {exc.filename or exc}. Check the path and try again.")
         except ZaviaError as exc:
@@ -517,6 +550,8 @@ def main(argv=None):
                         help="Check /robots.txt and /llms.txt (the files crawlers read first) and exit.")
     parser.add_argument("--pages-check", action="store_true",
                         help="Check SEO basics on every non-article page in the sitemap (tools, games, guides, Quran pages, homepage) and exit.")
+    parser.add_argument("--noindex-check", action="store_true",
+                        help="Check every URL in the sitemap for a noindex tag (pages that tell Google NOT to index them) and exit.")
     args = parser.parse_args(argv)
 
     client = ZaviaClient()
@@ -538,6 +573,9 @@ def main(argv=None):
             return 0 if report["ok"] else 1
         if args.pages_check:
             report = do_pages_check(client)
+            return 0 if report["ok"] else 1
+        if args.noindex_check:
+            report = do_noindex_check(client)
             return 0 if report["ok"] else 1
         if args.seo:
             if args.all:

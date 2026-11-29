@@ -20,7 +20,7 @@ from .client import ZaviaClient, ZaviaError
 from .health import check_site
 from .report import REPORTS_DIR, latest_report_info, list_reports
 from .seo import (check_crawl_files, check_sitemap, check_sitemap_live,
-                   check_sitemap_pages)
+                   check_sitemap_noindex, check_sitemap_pages)
 
 app = Flask(__name__)
 
@@ -94,6 +94,9 @@ PAGE = """<!doctype html>
 <form method="post" action="/pages-check"><button type="submit">Check the non-article pages (tools, games, guides, Quran)</button></form>
 <p class="note">Every page in the sitemap that is not an article, checked for title, meta description, H1 count and canonical — the checks the article audit never sees. Takes a minute or so.</p>
 {% if pages_msg %}<p class="msg">{{ pages_msg }}</p>{% endif %}
+<form method="post" action="/noindex-check"><button type="submit">Check for noindex pages (sitemap pages Google is told NOT to index)</button></form>
+<p class="note">Every URL in the sitemap, checked for a noindex tag — a page that tells Google not to index it never ranks, even though the sitemap lists it. Takes a minute or so.</p>
+{% if noindex_msg %}<p class="msg">{{ noindex_msg }}</p>{% endif %}
 </div>
 
 <div class="card">
@@ -173,7 +176,7 @@ def home():
     return render_template_string(
         PAGE, health=health, health_error=health_error,
         article_count=article_count, token_set=bool(client.token),
-        publish_msg="", seo_msg="", sitemap_msg="", crawl_msg="", pages_msg="", reports=latest_report_info(),
+        publish_msg="", seo_msg="", sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", reports=latest_report_info(),
     )
 
 
@@ -230,7 +233,7 @@ def publish():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg=msg, seo_msg="",
-        sitemap_msg="", crawl_msg="", pages_msg="", reports=latest_report_info(),
+        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", reports=latest_report_info(),
     )
 
 
@@ -258,7 +261,7 @@ def seo():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg="", seo_msg=msg,
-        sitemap_msg="", crawl_msg="", pages_msg="", reports=latest_report_info(),
+        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", reports=latest_report_info(),
     )
 
 
@@ -291,7 +294,7 @@ def sitemap_check():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg="", seo_msg="",
-        sitemap_msg=msg, crawl_msg="", pages_msg="", reports=latest_report_info(),
+        sitemap_msg=msg, crawl_msg="", pages_msg="", noindex_msg="", reports=latest_report_info(),
     )
 
 
@@ -325,7 +328,7 @@ def crawl_check():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg="", seo_msg="",
-        sitemap_msg="", crawl_msg=msg, pages_msg="", reports=latest_report_info(),
+        sitemap_msg="", crawl_msg=msg, pages_msg="", noindex_msg="", reports=latest_report_info(),
     )
 
 
@@ -359,7 +362,42 @@ def pages_check():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg="", seo_msg="",
-        sitemap_msg="", crawl_msg="", pages_msg=msg, reports=latest_report_info(),
+        sitemap_msg="", crawl_msg="", pages_msg=msg, noindex_msg="", reports=latest_report_info(),
+    )
+
+
+@app.route("/noindex-check", methods=["POST"])
+def noindex_check():
+    """Check every URL in the sitemap for a noindex tag."""
+    client = _client()
+    try:
+        report = check_sitemap_noindex(client)
+        lines = [report["summary"]]
+        if report["noindexed"]:
+            lines.append("Noindexed pages (Google drops them from search results):")
+            for item in report["noindexed"]:
+                lines.append(f"  - {item['url']}  ({item['source']} says noindex)")
+            lines.append("Fix a noindexed page by removing the noindex tag (it was "
+                         "probably left over from when the page was a draft), or by "
+                         "removing the page from the sitemap if it should stay hidden.")
+        if report["unchecked"]:
+            lines.append("Could not be checked (unknown, not noindexed):")
+            for item in report["unchecked"]:
+                lines.append(f"  - {item['url']}  ({item['error']})")
+        msg = "\n".join(lines)
+    except ZaviaError as exc:
+        msg = "Noindex check failed:\n" + str(exc)
+    except Exception as exc:
+        msg = f"Unexpected error ({type(exc).__name__}): {exc}"
+    try:
+        health = check_site(client, retries=1, delay=0)
+        article_count = health["sitemap"].get("count")
+    except Exception:
+        health, article_count = None, None
+    return render_template_string(
+        PAGE, health=health, health_error="", article_count=article_count,
+        token_set=bool(client.token), publish_msg="", seo_msg="",
+        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg=msg, reports=latest_report_info(),
     )
 
 

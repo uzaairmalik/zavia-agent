@@ -10,8 +10,8 @@ Mon/Wed/Fri; this module is Zavia's version of it:
   reachability + URL count, duplicate slugs, a sample of URLs for
   broken links, per-article title/canonical/meta-description/OG/
   preview-image/H1/word-count/structured-data/title-length/
-  image-alt-text/broken-image checks, per-page title/meta-
-  description/H1/canonical checks for every NON-article URL in the
+  image-alt-text/broken-image/noindex checks, per-page title/meta-
+  description/H1/canonical/noindex checks for every NON-article URL in the
   sitemap, plus the junk-article finder) and returns one
   structured result.
 - compare_reports(previous, current): new vs fixed vs ongoing issues,
@@ -68,6 +68,7 @@ LOWER_IS_BETTER = (
     "title_issues",
     "image_alt_issues",
     "broken_image_issues",
+    "noindex_issues",
     "page_issues",
     "pages_failed",
     "pages_warned",
@@ -110,7 +111,7 @@ def run_audit(client=None, link_sample=10):
                  broken_links, duplicate_slugs, duplicate_titles,
                  duplicate_descriptions, junk_articles, og_image_issues,
                  structured_data_issues, title_issues, image_alt_issues,
-                 broken_image_issues,
+                 broken_image_issues, noindex_issues,
                  total_issues, fail_issues, warn_issues},
       "issues": [issue dict, ...],   # fails first, then warnings
       "checks": {"sitemap": str, "articles": str, "pages": str, "junk": str},
@@ -287,6 +288,17 @@ def run_audit(client=None, link_sample=10):
                 f"article:{slug}:thin-content", "warn", "thin-content", slug,
                 f"Article '{slug}' is thin content — only {word_count} words in the article body (aim for {THIN_CONTENT_WORDS}+).",
             ))
+        # Noindex (Day 16): the article is in the sitemap but tells
+        # Google not to index it — Google drops it from search
+        # results. A warning, not a failure: the article loads, it
+        # just never ranks. One issue per article, so removing the
+        # tag shows as "improved" next run.
+        if result.get("noindex_found"):
+            source = result.get("noindex_source") or "a robots meta tag"
+            issues.append(_issue(
+                f"article:{slug}:noindex", "warn", "noindex", slug,
+                f"Article '{slug}' is in the sitemap but tells Google not to index it ({source} says noindex) — Google will drop it from search results; remove the noindex tag or remove the article from the sitemap.",
+            ))
     # Non-article pages (Day 15): tools, games, guides, Quran pages
     # and the homepage — the pages the article checks never see. A
     # 404, a missing title or a missing canonical is a FAIL (the page
@@ -368,6 +380,16 @@ def run_audit(client=None, link_sample=10):
                     f"page:{page}:canonical-wrong-page", "warn", "page-canonical-mismatch", page,
                     f"Page '{page}' has a canonical pointing to a different page ({result.get('canonical')}) — it should be this page's own URL.",
                 ))
+        # Noindex (Day 16): the page is in the sitemap but tells
+        # Google not to index it — Google drops it from search
+        # results. A warning, not a failure: the page loads, it just
+        # never ranks.
+        if result.get("noindex_found"):
+            source = result.get("noindex_source") or "a robots meta tag"
+            issues.append(_issue(
+                f"page:{page}:noindex", "warn", "page-noindex", page,
+                f"Page '{page}' is in the sitemap but tells Google not to index it ({source} says noindex) — Google will drop it from search results; remove the noindex tag or remove the page from the sitemap.",
+            ))
     for item in junk["junk"]:
         issues.append(_issue(
             f"junk-article:{item['slug']}", "warn", "junk-article", item["slug"],
@@ -437,6 +459,10 @@ def run_audit(client=None, link_sample=10):
             "broken_image_issues": sum(
                 1 for i in issues
                 if i["kind"] == "broken-image"
+            ),
+            "noindex_issues": sum(
+                1 for i in issues
+                if i["kind"] in ("noindex", "page-noindex")
             ),
             "page_issues": sum(
                 1 for i in issues
@@ -584,6 +610,7 @@ def _count_rows(audit):
         ("Title problems (over 60 chars — Google cuts them off — or under 30)", counts["title_issues"]),
         ("Articles with images missing alt text", counts["image_alt_issues"]),
         ("Articles with pictures that do not load (broken image in the body)", counts["broken_image_issues"]),
+        ("Pages in the sitemap that tell Google not to index them (noindex in a robots meta tag) — Google drops them from search results", counts["noindex_issues"]),
         ("Non-article pages checked (title, meta description, H1 count, canonical)", counts["pages_checked"]),
         ("Non-article pages failed (404 / no title / no canonical)", counts["pages_failed"]),
         ("Non-article pages with warnings (missing or odd-length description, wrong H1 count, canonical pointing elsewhere)", counts["pages_warned"]),
