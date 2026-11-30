@@ -43,6 +43,14 @@
   says "do not index me", so Google drops it from search results.
   That is a warning, not a failure — the article loads, it just
   never ranks.
+  And it checks the title against the first <h1>: Google uses both
+  to understand what the page is about, so a title that says
+  something different from the H1 confuses it. The comparison is
+  forgiving on purpose — the site-name suffix (" | Zavia") is
+  stripped from the title first, and a match counts when either
+  side contains the other, so a title that adds a year or a guide
+  word to the H1 is fine. Only a title and an H1 that share nothing
+  in common are a mismatch. That is a warning, not a failure.
 - check_articles(slugs): same checks for several slugs at once.
 - check_sitemap_seo(): same checks for EVERY article in the sitemap
   (a weekly sweep — no slug list to type).
@@ -217,6 +225,56 @@ def _article_word_count(html_text):
 def _h1_count(html_text):
     """How many <h1> headings the page has (a page should have exactly one)."""
     return len(H1_RE.findall(html_text or ""))
+
+
+# Title vs H1 (Day 17): the first <h1> on the page, as text.
+H1_TEXT_RE = re.compile(r'<h1\b[^>]*>(.*?)</h1>', re.IGNORECASE | re.DOTALL)
+# A site-name suffix on the <title> ("... | Zavia", "... — Zavia
+# Magazine"): the title carries the site name, the H1 does not, so
+# the last "... | Zavia"-style segment is stripped before the two
+# are compared. Only a segment that actually names Zavia is
+# stripped — a title that just happens to contain a dash keeps it.
+TITLE_SUFFIX_RE = re.compile(r"\s*[\|\-–—]\s*[^|\-–—]*zavia[^|\-–—]*$", re.IGNORECASE)
+
+
+def _first_h1_text(html_text):
+    """The text of the page's first <h1>, or "" when there is none.
+
+    Tags inside the heading (a <span>, a link, ...) are stripped and
+    HTML entities unescaped, so the text reads the way a visitor
+    sees it. "" when the page has no <h1> — then no title-vs-H1
+    claim is made (the missing H1 is already warned about
+    separately).
+    """
+    match = H1_TEXT_RE.search(html_text or "")
+    if not match:
+        return ""
+    return " ".join(html.unescape(TAG_RE.sub(" ", match.group(1))).split())
+
+
+def _title_matches_h1(title, h1_text):
+    """Does the page <title> say the same thing as its first <h1>?
+
+    Google uses both to understand what the page is about, so a
+    title that says something different from the H1 confuses it.
+    The comparison is forgiving on purpose: the site-name suffix
+    (" | Zavia") is stripped from the title first, both sides are
+    lowercased with whitespace collapsed, and a match counts when
+    either side contains the other — a title that adds a year or a
+    guide word to the H1 ("How to X (2026 Guide)") is fine, and so
+    is an H1 that adds a word to the title. Only a title and an H1
+    that share nothing in common are a mismatch.
+    Returns True when there is nothing to compare (no title or no
+    H1) — then no claim is made either way.
+    """
+    title = " ".join(html.unescape(title or "").split())
+    h1 = " ".join(html.unescape(h1_text or "").split())
+    if not title or not h1:
+        return True
+    title = TITLE_SUFFIX_RE.sub("", title).strip() or title
+    title = title.lower()
+    h1 = h1.lower()
+    return title == h1 or title in h1 or h1 in title
 
 
 def _image_alt_stats(html_text):
@@ -605,11 +663,23 @@ def check_article(client, slug):
       search results. Fix it by removing the noindex tag, or by
       removing the article from the sitemap.
 
+    Title vs H1 warnings (Day 17) — also warnings, not failures:
+    - The <title> and the first <h1> say different things. Google
+      uses both to understand what the page is about, so a title
+      that promises one topic and an H1 that says another confuses
+      it. The comparison is forgiving: the " | Zavia" suffix is
+      stripped from the title, and either side may contain the
+      other — only a title and an H1 that share nothing in common
+      are a mismatch. When there is no H1, no claim is made (the
+      missing H1 is already warned about above).
+
     Returns a dict:
     {
       "slug": str, "url": str, "status": int|None,
       "title": str, "title_found": bool,
       "title_length": int,   # chars, after unescaping entities (0 when no title)
+      "h1_text": str,   # text of the first <h1> ("" when there is none)
+      "title_matches_h1": bool,   # the title says the same thing as the first <h1>
       "image_count": int|None,   # <img> tags in the <article> body (None when no <article> tag)
       "images_missing_alt": int|None,   # of those, how many have no (or empty) alt text
       "image_broken": [{"url": str, "status": int}, ...],   # body pictures that do not load
@@ -725,6 +795,10 @@ def check_article(client, slug):
                 og_image_ok = None
                 og_image_error = str(exc)[:120]
     h1_count = _h1_count(html_text)
+    # Title vs H1 (Day 17): the first <h1>'s text, and whether the
+    # <title> says the same thing as it.
+    h1_text = _first_h1_text(html_text)
+    title_matches_h1 = _title_matches_h1(info.get("title") or "", h1_text)
     word_count = _article_word_count(html_text)
     schema = _structured_data(html_text)
     # Noindex (Day 16): a robots/googlebot meta tag saying noindex.
@@ -812,6 +886,23 @@ def check_article(client, slug):
             warnings.append("no <h1> heading — Google uses the H1 to understand what the page is about")
         elif h1_count > 1:
             warnings.append(f"{h1_count} <h1> headings — a page should have exactly one")
+        # Title vs H1 (Day 17): the title and the first H1 should
+        # say the same thing — Google uses both to understand what
+        # the page is about. Only checked when both exist (a missing
+        # H1 is already warned about above, and a missing title
+        # fails the check outright — _title_matches_h1() makes no
+        # claim when either side is empty).
+        if title_found and h1_count >= 1 and not title_matches_h1:
+            # The title from get_article() is the raw <title> text,
+            # so unescape it here — &#x27; should read as ' in the
+            # warning, the same way it is counted in title_length.
+            shown_title = html.unescape(info.get("title") or "").strip()
+            if len(shown_title) > 60:
+                shown_title = shown_title[:60] + "..."
+            shown_h1 = h1_text
+            if len(shown_h1) > 60:
+                shown_h1 = shown_h1[:60] + "..."
+            warnings.append(f"title and H1 say different things (title: \"{shown_title}\"; H1: \"{shown_h1}\") — Google uses both to understand what the page is about; make them match")
         if word_count is not None and word_count < THIN_CONTENT_WORDS:
             warnings.append(f"thin content — only {word_count} words in the article body (aim for 300+)")
         # Structured data (Day 11): JSON-LD with an Article node.
@@ -858,6 +949,8 @@ def check_article(client, slug):
         "title": info.get("title", ""),
         "title_found": title_found,
         "title_length": title_length,
+        "h1_text": h1_text,
+        "title_matches_h1": title_matches_h1,
         "image_count": image_count,
         "images_missing_alt": images_missing_alt,
         "image_broken": image_broken,
@@ -962,6 +1055,7 @@ def _failed_result(slug, exc):
     return {
         "slug": slug, "url": "", "status": None, "title": "",
         "title_found": False, "title_length": 0,
+        "h1_text": "", "title_matches_h1": True,
         "image_count": None, "images_missing_alt": None,
         "image_broken": [], "image_unchecked": [],
         "images_checked": 0, "images_skipped": 0,
@@ -1056,7 +1150,7 @@ def check_sitemap_seo(client=None, limit=150, progress=None):
 
     Same per-article checks as check_articles (title, canonical, meta
     description, OG tags, preview image, H1 count, article word count,
-    structured data), but the slugs come from the sitemap itself — no list to type.
+    structured data, title-vs-H1), but the slugs come from the sitemap itself — no list to type.
     A weekly sweep: it catches the articles Uzair forgot to check one by one.
     catches the articles Uzair forgot to check one by one.
 
@@ -1145,6 +1239,13 @@ def check_page(client, url, timeout=10):
     - No noindex tag: a page in the sitemap that tells Google not to
       index it (a <meta name="robots" content="noindex"> tag) never
       ranks — remove the tag, or remove the page from the sitemap.
+    - The title says the same thing as the first <h1> (Day 17):
+      Google uses both to understand what the page is about, so a
+      title that promises one topic and an H1 that says another
+      confuses it. Forgiving on purpose — the " | Zavia" suffix is
+      stripped from the title, and either side may contain the
+      other — only a title and an H1 that share nothing in common
+      are a mismatch.
 
     A non-200 status, a missing title or a missing canonical is a
     failure (ok False, exit 1); everything else is a warning — the
@@ -1156,6 +1257,8 @@ def check_page(client, url, timeout=10):
     {
       "url": str, "path": str, "status": int|None,
       "title": str, "title_found": bool, "title_length": int,
+      "h1_text": str,   # text of the first <h1> ("" when there is none)
+      "title_matches_h1": bool,   # the title says the same thing as the first <h1>
       "canonical": str|None, "canonical_found": bool,
       "canonical_matches": bool, "canonical_host_ok": bool,
       "description": str, "description_full": str,
@@ -1178,6 +1281,7 @@ def check_page(client, url, timeout=10):
         return {
             "url": url, "path": path, "status": None,
             "title": "", "title_found": False, "title_length": 0,
+            "h1_text": "", "title_matches_h1": True,
             "canonical": None, "canonical_found": False,
             "canonical_matches": False, "canonical_host_ok": True,
             "description": "", "description_full": "",
@@ -1217,6 +1321,10 @@ def check_page(client, url, timeout=10):
             description_found = bool(description)
     description_length = len(html.unescape(description)) if description_found else 0
     h1_count = _h1_count(html_text or "")
+    # Title vs H1 (Day 17): the first <h1>'s text, and whether the
+    # <title> says the same thing as it.
+    h1_text = _first_h1_text(html_text or "")
+    title_matches_h1 = _title_matches_h1(title, h1_text)
     # Noindex (Day 16): a robots/googlebot meta tag saying noindex.
     noindex_found, noindex_source = _robots_meta_noindex(html_text or "")
     warnings = []
@@ -1241,6 +1349,20 @@ def check_page(client, url, timeout=10):
             warnings.append("no <h1> heading — Google uses the H1 to understand what the page is about")
         elif h1_count > 1:
             warnings.append(f"{h1_count} <h1> headings — a page should have exactly one")
+        # Title vs H1 (Day 17): the title and the first H1 should
+        # say the same thing — Google uses both to understand what
+        # the page is about. Only checked when both exist (a missing
+        # H1 is already warned about above, and a missing title
+        # fails the check outright — _title_matches_h1() makes no
+        # claim when either side is empty).
+        if title_found and h1_count >= 1 and not title_matches_h1:
+            shown_title = title
+            if len(shown_title) > 60:
+                shown_title = shown_title[:60] + "..."
+            shown_h1 = h1_text
+            if len(shown_h1) > 60:
+                shown_h1 = shown_h1[:60] + "..."
+            warnings.append(f"title and H1 say different things (title: \"{shown_title}\"; H1: \"{shown_h1}\") — Google uses both to understand what the page is about; make them match")
         # Noindex (Day 16): the page is in the sitemap, so it should
         # be indexed — a noindex tag tells Google to drop it from
         # search results. A warning, not a failure: the page loads,
@@ -1267,6 +1389,8 @@ def check_page(client, url, timeout=10):
         "title": title,
         "title_found": title_found,
         "title_length": title_length,
+        "h1_text": h1_text,
+        "title_matches_h1": title_matches_h1,
         "canonical": canonical,
         "canonical_found": canonical is not None,
         "canonical_matches": canonical_matches,
@@ -1290,6 +1414,7 @@ def _failed_page_result(url, exc):
     return {
         "url": url, "path": path, "status": None,
         "title": "", "title_found": False, "title_length": 0,
+        "h1_text": "", "title_matches_h1": True,
         "canonical": None, "canonical_found": False,
         "canonical_matches": False, "canonical_host_ok": True,
         "description": "", "description_full": "",
@@ -1304,7 +1429,7 @@ def check_sitemap_pages(client=None, limit=250, progress=None):
     """Check SEO basics on EVERY non-article URL in the sitemap.
 
     Same per-page checks as check_page (title, title length, meta
-    description, H1 count, canonical), but the URLs come from the
+    description, H1 count, canonical, title-vs-H1), but the URLs come from the
     sitemap itself — no list to type. Article URLs are skipped (they
     are check_article()'s job); everything else is checked: the
     tools pages, the games, the guides, the Quran pages, the hubs

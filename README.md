@@ -7,7 +7,7 @@ It does twelve useful jobs, and nothing else:
 
 1. **Health check** — is the site up? (homepage, sitemap, API)
 2. **Publish / update articles** — from a Markdown file or a JSON file
-3. **SEO check** — sitemap, duplicate slugs, broken links, one article's title + canonical + meta description + Open Graph tags, or several articles at once. It also warns when a canonical points at the wrong page (or a different site), when a meta description is too short (< 50 chars) or too long (> 160 chars — Google cuts it off), when a title is too long (> 60 chars — Google cuts titles off in search results) or too short (< 30 chars — it says almost nothing about the article), when two or more articles share the same title or meta description (Google shows the same title/snippet for both), when a page has no `<h1>` heading or more than one, when an article is thin content (under 300 words in the body), when a picture inside the article body has no alt text (Google and screen readers cannot tell what it shows), when a picture inside the article body does not load (a broken image — readers see a broken picture; a picture whose fetch fails outright, e.g. a timeout, is reported as "could not be checked", not broken, and at most 10 pictures per article are fetched), when the social preview image is missing or broken — no `og:image`, no `og:image:alt`, no `twitter:card`, or an `og:image` URL that does not load (Zavia's pictures live on Vercel Blob storage, so a stale link 404s and Facebook/WhatsApp/X previews come out picture-less) — and when the article's structured data is missing or broken: no JSON-LD at all, a JSON-LD block that does not parse as JSON, no Article node (Article / NewsArticle / BlogPosting), or an Article node missing headline, datePublished, author or image (Google cannot show the article as a rich result without it).
+3. **SEO check** — sitemap, duplicate slugs, broken links, one article's title + canonical + meta description + Open Graph tags, or several articles at once. It also warns when a canonical points at the wrong page (or a different site), when a meta description is too short (< 50 chars) or too long (> 160 chars — Google cuts it off), when a title is too long (> 60 chars — Google cuts titles off in search results) or too short (< 30 chars — it says almost nothing about the article), when two or more articles share the same title or meta description (Google shows the same title/snippet for both), when a page has no `<h1>` heading or more than one, when an article is thin content (under 300 words in the body), when a picture inside the article body has no alt text (Google and screen readers cannot tell what it shows), when a picture inside the article body does not load (a broken image — readers see a broken picture; a picture whose fetch fails outright, e.g. a timeout, is reported as "could not be checked", not broken, and at most 10 pictures per article are fetched), when the social preview image is missing or broken — no `og:image`, no `og:image:alt`, no `twitter:card`, or an `og:image` URL that does not load (Zavia's pictures live on Vercel Blob storage, so a stale link 404s and Facebook/WhatsApp/X previews come out picture-less) — and when the article's structured data is missing or broken: no JSON-LD at all, a JSON-LD block that does not parse as JSON, no Article node (Article / NewsArticle / BlogPosting), or an Article node missing headline, datePublished, author or image (Google cannot show the article as a rich result without it) — and when the `<title>` and the first `<h1>` say different things (Google uses both to understand what the page is about, so a title that promises one topic and an H1 that says another confuses it; the check is forgiving — the " | Zavia" suffix is stripped from the title, and either side may contain the other, so only a title and an H1 that share nothing in common are flagged).
 4. **Full SEO audit** — the same title/canonical/description/OG check on *every* article in the sitemap, so nothing gets forgotten
 5. **Broken-link scan** — one article's (or the homepage's) internal links, so dead links get fixed before Google finds them
 6. **Find junk / test articles** — test slugs still live in the sitemap, so you can delete them in the admin panel
@@ -149,7 +149,15 @@ NewsArticle / BlogPosting — top level or inside an `@graph`) holding
 headline, datePublished, author and image. No JSON-LD, a JSON-LD block
 that does not parse as JSON, no Article node, or a node missing one of
 those four fields is a warning — the article loads and ranks, but
-Google cannot show it as a rich result.
+Google cannot show it as a rich result. And a title-vs-H1 check: the
+`<title>` and the first `<h1>` should say the same thing — Google
+uses both to understand what the page is about. The check is
+forgiving on purpose: the " | Zavia" suffix is stripped from the
+title first, and a match counts when either side contains the other,
+so a title that adds a year or a guide word to the H1 is fine. Only
+a title and an H1 that share nothing in common warn — the article
+loads, it just confuses Google about its topic. A page with no H1
+makes no title-vs-H1 claim (the missing H1 is already warned about).
 
 ### Full SEO audit (every article in the sitemap)
 
@@ -185,7 +193,10 @@ as issues, so a shortened title or a described picture shows up as
 body that do not load as issues, so a fixed image link shows up as
 "improved" the same way. It also tracks `noindex` tags — an article
 or a non-article page in the sitemap that tells Google not to index
-it — so removing the tag shows up as "improved" the same way. Exit code is 1 when any article fails (missing title,
+it — so removing the tag shows up as "improved" the same way. It also tracks
+title-vs-H1 mismatches — an article or a non-article page whose
+`<title>` and first `<h1>` say different things — as issues, so
+making them match shows up as "improved" the same way. Exit code is 1 when any article fails (missing title,
 canonical, or a 404), so you can run it in a script. It takes about a
 minute or two (one quick request per article, plus one more per article
 to check its preview picture actually loads).

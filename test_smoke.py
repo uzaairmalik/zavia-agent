@@ -98,8 +98,8 @@ def main():
     # fields (added Day 12). Presence + types only — the exact
     # H1/word values are live content and change (a real article can
     # legitimately have 2 H1s or a long description; the precise
-    # logic is covered by the offline synthetic tests 8, 9, 11, 12
-    # and 14).
+    # logic is covered by the offline synthetic tests 8, 9, 11, 12,
+    # 14 and 17).
     try:
         if not first_slug:
             raise ZaviaError("No article slug from the sitemap to check.")
@@ -123,7 +123,9 @@ def main():
               and isinstance(one.get("image_broken"), list)
               and isinstance(one.get("image_unchecked"), list)
               and isinstance(one.get("images_checked"), int)
-              and isinstance(one.get("images_skipped"), int))
+              and isinstance(one.get("images_skipped"), int)
+              and isinstance(one.get("h1_text"), str)
+              and isinstance(one.get("title_matches_h1"), bool))
         detail = (f"{one['slug']}: canonical_matches={one['canonical_matches']}, "
                   f"description {one['description_length']} chars, "
                   f"title {one['title_length']} chars, "
@@ -136,10 +138,12 @@ def main():
                   f"twitter_card={'yes' if one['twitter_card_found'] else 'no'}, "
                   f"jsonld={one['jsonld_blocks']} block(s), "
                   f"article_schema={one['article_schema_type']}, "
+                  f"h1_text={one['h1_text'][:40]!r}, "
+                  f"title_matches_h1={one['title_matches_h1']}, "
                   f"{len(one['warnings'])} warning(s)")
     except ZaviaError as exc:
         ok, detail = False, str(exc)
-    results.append(("Single-article check reports canonical + description length + H1/word count + preview image + structured data + title length + image alt text + broken images", ok, detail))
+    results.append(("Single-article check reports canonical + description length + H1/word count + preview image + structured data + title length + image alt text + broken images + title vs H1", ok, detail))
 
     # 6. Every module imports (the Day 6 refactor broke cli.py + web.py
     # silently by gutting report.py, and had also deleted this guard —
@@ -720,7 +724,7 @@ def main():
             def get_sitemap_urls(self):
                 return list(self._urls)
 
-        def _page_html(title=None, description=None, canonical=None, h1s=1):
+        def _page_html(title=None, description=None, canonical=None, h1s=1, h1_text=None):
             head = "<html><head>"
             if title is not None:
                 head += "<title>" + title + "</title>"
@@ -730,7 +734,12 @@ def main():
                 head += '<link rel="canonical" href="' + canonical + '">'
             head += "</head><body>"
             for i in range(h1s):
-                head += f"<h1>Heading {i + 1}</h1>"
+                # The first H1 says what the page is about (Day 17:
+                # the title-vs-H1 check compares it with the <title>)
+                # — a page whose H1 is just "Heading 1" would warn
+                # that its title and H1 say different things.
+                text = h1_text if (h1_text is not None and i == 0) else f"Heading {i + 1}"
+                head += f"<h1>{text}</h1>"
             return head + "<p>Some page content here.</p></body></html>"
 
         good_title = "Fake Tools Page About Calculators Here"  # 38 chars
@@ -743,7 +752,7 @@ def main():
         missing_url = base + "/tools/missing-tool"
         dead_url = base + "/tools/dead-tool"
         pages = {
-            good_url: (200, _page_html(good_title, good_desc, good_url, h1s=1)),
+            good_url: (200, _page_html(good_title, good_desc, good_url, h1s=1, h1_text=good_title)),
             bad_url: (200, _page_html(long_title, None, base + "/tools/other-tool", h1s=2)),
             missing_url: (200, _page_html(None, good_desc, None, h1s=1)),
             dead_url: (404, "<html><head><title>Not found</title></head><body></body></html>"),
@@ -934,6 +943,134 @@ def main():
     except Exception as exc:
         ok, detail = False, f"{type(exc).__name__}: {exc}"
     results.append(("Noindex check (offline synthetic pages + fake sitemap + live sample)", ok, detail))
+
+    # 17. Title vs H1 check (Day 17 — offline synthetic pages, no
+    # network). The <title> and the first <h1> should say the same
+    # thing — Google uses both to understand what the page is about.
+    # The check is forgiving: the site-name suffix (" | Zavia") is
+    # stripped from the title, case and extra words do not matter
+    # (either side may contain the other), but a title and an H1
+    # that share nothing are a mismatch. A page with no H1 makes no
+    # title-vs-H1 claim (the missing H1 is already warned about).
+    # The same check runs on non-article pages (check_page).
+    try:
+        from zavia_agent.seo import _first_h1_text, _title_matches_h1
+
+        class _FakeH1Client:
+            def __init__(self, html_text, title):
+                self._html = html_text
+                self._title = title
+
+            def get_article(self, slug):
+                return {"slug": slug, "url": "https://zaviamagazine.dev/article/" + slug,
+                        "status": 200, "title": self._title, "html": self._html}
+
+        def _h1_page(title_tag, h1):
+            head = ("<html><head><title>" + title_tag + "</title>"
+                    '<link rel="canonical" href="https://zaviamagazine.dev/article/fake">'
+                    '<meta name="description" content="A fine description that is long enough to pass the fifty character minimum.">'
+                    '<meta property="og:title" content="Fake Article">'
+                    '<meta property="og:description" content="A fine description.">'
+                    '<meta property="og:image" content="https://example.com/fake.jpg">'
+                    '<meta property="og:image:alt" content="A fake picture.">'
+                    '<meta name="twitter:card" content="summary_large_image">'
+                    '<script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting",'
+                    '"headline":"Fake Article","datePublished":"2026-11-25T00:00:00Z",'
+                    '"author":{"@type":"Person","name":"Uzair Malik"},'
+                    '"image":"https://example.com/fake.jpg"}</script></head>')
+            body = "<body>"
+            if h1 is not None:
+                body += "<h1>" + h1 + "</h1>"
+            return head + body + "<article><p>" + "word " * 350 + "</p></article></body></html>"
+
+        # Title carries the site suffix, H1 does not — same thing.
+        matching = check_article(_FakeH1Client(
+            _h1_page("Fake Article About Learning Python Fast | Zavia",
+                     "Fake Article About Learning Python Fast"),
+            "Fake Article About Learning Python Fast | Zavia"), "fake")
+        # Title adds a guide word the H1 does not have — still fine.
+        longer_title = check_article(_FakeH1Client(
+            _h1_page("Fake Article About Learning Python Fast (2026 Guide)",
+                     "Fake Article About Learning Python Fast"),
+            "Fake Article About Learning Python Fast (2026 Guide)"), "fake")
+        # Title and H1 say different things — a mismatch warning.
+        mismatch = check_article(_FakeH1Client(
+            _h1_page("Fake Article About Learning Python Fast",
+                     "Something Completely Different"),
+            "Fake Article About Learning Python Fast"), "fake")
+        # No H1 at all — no title-vs-H1 claim (the missing H1 is
+        # already warned about; title_matches_h1 stays True).
+        no_h1 = check_article(_FakeH1Client(
+            _h1_page("Fake Article About Learning Python Fast", None),
+            "Fake Article About Learning Python Fast"), "fake")
+
+        class _FakeH1Resp:
+            def __init__(self, status, text=""):
+                self.status_code = status
+                self.text = text
+
+        class _FakeH1Session:
+            def __init__(self, answers):
+                self._answers = answers
+
+            def get(self, url, timeout=None):
+                status, text = self._answers.get(url, (404, ""))
+                return _FakeH1Resp(status, text)
+
+        class _FakeH1PageClient:
+            def __init__(self, answers):
+                self.base_url = "https://zaviamagazine.dev"
+                self.session = _FakeH1Session(answers)
+
+        def _h1_page_html(url, title, h1):
+            head = ("<html><head><title>" + title + "</title>"
+                    '<meta name="description" content="A fine description that is long enough to pass the fifty character minimum.">'
+                    f'<link rel="canonical" href="{url}">')
+            return head + "</head><body><h1>" + h1 + "</h1><p>Content.</p></body></html>"
+
+        base = "https://zaviamagazine.dev"
+        good_page_url = base + "/tools/fake-tool"
+        bad_page_url = base + "/tools/other-tool"
+        page_answers = {
+            good_page_url: (200, _h1_page_html(good_page_url,
+                                              "Fake Tools Page About Calculators Here | Zavia",
+                                              "Fake Tools Page About Calculators Here")),
+            bad_page_url: (200, _h1_page_html(bad_page_url,
+                                              "Fake Tools Page About Calculators Here",
+                                              "A Different Heading Entirely")),
+        }
+        page_client = _FakeH1PageClient(page_answers)
+        good_page = check_page(page_client, good_page_url)
+        bad_page = check_page(page_client, bad_page_url)
+        ok = (matching["title_matches_h1"] is True
+              and matching["h1_text"] == "Fake Article About Learning Python Fast"
+              and not matching["warnings"]
+              and longer_title["title_matches_h1"] is True
+              and not longer_title["warnings"]
+              and mismatch["title_matches_h1"] is False
+              and mismatch["h1_text"] == "Something Completely Different"
+              and any("title and H1 say different things" in w for w in mismatch["warnings"])
+              and no_h1["h1_text"] == "" and no_h1["title_matches_h1"] is True
+              and not any("say different things" in w for w in no_h1["warnings"])
+              and _first_h1_text('<h1>First <span>Heading</span></h1><h1>Second</h1>') == "First Heading"
+              and _first_h1_text("<p>No heading here</p>") == ""
+              and _title_matches_h1("How to Learn Python | Zavia", "How to Learn Python")
+              and _title_matches_h1("How to Learn Python — Zavia Magazine", "HOW TO LEARN PYTHON")
+              and _title_matches_h1("How to Learn Python", "How to Learn Python (2026 Guide)")
+              and not _title_matches_h1("How to Learn Python", "How to Cook Biryani")
+              and _title_matches_h1("", "Some Heading")
+              and _title_matches_h1("Some Title", "")
+              and good_page["title_matches_h1"] is True and not good_page["warnings"]
+              and bad_page["title_matches_h1"] is False
+              and any("title and H1 say different things" in w for w in bad_page["warnings"]))
+        detail = (f"matching: matches={matching['title_matches_h1']}, warnings={len(matching['warnings'])}; "
+                  f"longer title: matches={longer_title['title_matches_h1']}, warnings={len(longer_title['warnings'])}; "
+                  f"mismatch: matches={mismatch['title_matches_h1']}, warnings={len(mismatch['warnings'])}; "
+                  f"no H1: h1_text={no_h1['h1_text']!r}, matches={no_h1['title_matches_h1']}; "
+                  f"page: good matches={good_page['title_matches_h1']}, bad matches={bad_page['title_matches_h1']}")
+    except Exception as exc:
+        ok, detail = False, f"{type(exc).__name__}: {exc}"
+    results.append(("Title vs H1 check (offline synthetic pages + pages)", ok, detail))
 
     print("Zavia agent — smoke test (no token needed)")
     print("-" * 55)

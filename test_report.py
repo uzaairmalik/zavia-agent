@@ -73,6 +73,7 @@ def _counts(**overrides):
         "broken_image_issues": 0,
         "junk_articles": 0,
         "noindex_issues": 0,
+        "title_h1_issues": 0,
         "total_issues": 0,
         "fail_issues": 0,
         "warn_issues": 0,
