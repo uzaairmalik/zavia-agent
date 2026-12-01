@@ -3,7 +3,7 @@
 A small, friendly, ready-to-use agent for the **Zavia blog**
 ([zaviamagazine.dev](https://zaviamagazine.dev)).
 
-It does twelve useful jobs, and nothing else:
+It does thirteen useful jobs, and nothing else:
 
 1. **Health check** — is the site up? (homepage, sitemap, API)
 2. **Publish / update articles** — from a Markdown file or a JSON file
@@ -17,6 +17,7 @@ It does twelve useful jobs, and nothing else:
 10. **Crawl-files check** — `/robots.txt` and `/llms.txt`, the files crawlers read before anything else: a robots.txt that blocks every crawler would stop Google crawling the whole site, so that is a failure; a missing robots.txt, a robots.txt with no Sitemap line, or a missing llms.txt are warnings
 11. **Pages check** — every non-article page in the sitemap (the tools pages, the games, the guides, the Quran pages, the homepage) for title, meta description, H1 count and canonical — the pages the article checks never see, so a game page with no meta description or five H1s finally shows up
 12. **Noindex check** — every URL in the sitemap, checked for a `noindex` tag: a page that tells Google not to index it never ranks, even though the sitemap lists it — usually a tag left over from when the page was a draft
+13. **Sitemap coverage check** — the sitemap compared with the live site: the homepage and category pages link to articles Google should find, so any article that is live and linked but missing from the sitemap is listed (Google discovers pages through the sitemap, so a linked article that is not in it may never get indexed)
 
 Built for Uzair (BCS student, Pakistan). Simple English, a little Roman
 Urdu where natural, and it never crashes on a bad input — it explains
@@ -71,6 +72,7 @@ python -m zavia_agent.cli
  14  Crawl-files check (/robots.txt + /llms.txt — what crawlers read first)
  15  Pages check (every non-article page in the sitemap — tools, games, guides, Quran)
  16  Noindex check (sitemap pages that tell Google NOT to index them)
+ 17  Sitemap coverage check (articles linked live but missing from the sitemap)
   0  Exit
 =============================================
 ```
@@ -92,6 +94,7 @@ python -m zavia_agent.cli --sitemap-check   # every URL in the sitemap, find the
 python -m zavia_agent.cli --crawl-check   # /robots.txt + /llms.txt, the files crawlers read first
 python -m zavia_agent.cli --pages-check   # every non-article page in the sitemap: title, meta description, H1, canonical
 python -m zavia_agent.cli --noindex-check   # every URL in the sitemap: find the ones that tell Google NOT to index them
+python -m zavia_agent.cli --coverage-check   # homepage + category pages vs the sitemap: find articles linked live but missing from it
 python -m zavia_agent.cli --junk
 python -m zavia_agent.cli --list
 python -m zavia_agent.cli --publish examples/sample-article.md
@@ -379,6 +382,17 @@ when any sitemap URL tells Google not to index it, so you can run it
 in a script. It takes about a minute (one quick request per URL).
 The dashboard has the same check as a button in its SEO card.
 
+### Sitemap coverage check (articles linked live but missing from the sitemap)
+
+```bash
+python -m zavia_agent.cli --coverage-check
+# Sitemap coverage check — comparing the sitemap with the articles the homepage and category pages actually link to...
+#
+# Checked 7 listing page(s) (homepage + 6 category page(s)) — 42 article link(s) found; all of them in the sitemap.
+```
+
+Google discovers Zavia's pages through the sitemap — so an article that is live and linked from the homepage or a category page, but **not** in the sitemap, may never get indexed. That happens when an article was just published and the sitemap has not picked it up yet (Vercel deploys take ~30 minutes), or when an article was lost from the sitemap after a database problem while the page itself still loads. This check fetches the homepage and every category page in the sitemap, collects the article links they show, and lists any article that is linked live but missing from the sitemap — with the listing page(s) that link to it, so you know where it is visible. A missing article is a warning, not a failure (exit code 1): the article loads and ranks, Google just may not discover it through the sitemap. Fix it by waiting for the next deploy, or — if it is still missing after that — by re-publishing the article at the same slug. Only the first page of each listing is checked (an article on page 2 of a category is not seen here); the homepage shows the newest articles, so a just-published one still shows up. A listing page that does not return 200 is skipped and one that could not be fetched is reported as "could not be checked", not missing. The dashboard has the same check as a button in its SEO card.
+
 ### Web dashboard
 
 ```bash
@@ -388,7 +402,8 @@ python -m zavia_agent.web
 
 Home page shows site health + article count, a form to publish an
 article, and buttons to run the SEO check, the sitemap liveness
-check, the crawl-files check, the pages check and the noindex check.
+check, the crawl-files check, the pages check, the noindex check and
+the sitemap coverage check.
 
 ### Smoke test (no token needed)
 

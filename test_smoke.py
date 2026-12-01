@@ -1072,6 +1072,115 @@ def main():
         ok, detail = False, f"{type(exc).__name__}: {exc}"
     results.append(("Title vs H1 check (offline synthetic pages + pages)", ok, detail))
 
+    # 18. Sitemap coverage check (Day 18 — offline fake sitemap +
+    # listing pages, no network, plus a small live run). The
+    # homepage and category pages link to articles — every linked
+    # article should also be in the sitemap, or Google may never
+    # discover it. An article linked live but missing from the
+    # sitemap is reported with the listing page(s) that link to it;
+    # a category page that 404s is skipped (its links cannot be
+    # seen — unknown, not missing) and one whose fetch fails
+    # outright is unchecked. Comparison is by path, so a link on
+    # the vercel.app host still matches a sitemap entry on
+    # zaviamagazine.dev. Progress is called once per listing page.
+    try:
+        from zavia_agent.seo import check_sitemap_coverage
+
+        class _FakeCoverageResp:
+            def __init__(self, status, text=""):
+                self.status_code = status
+                self.text = text
+
+        class _FakeCoverageSession:
+            def __init__(self, answers):
+                self._answers = answers
+
+            def get(self, url, timeout=None):
+                answer = self._answers.get(url)
+                if isinstance(answer, Exception):
+                    raise answer
+                status, text = answer
+                return _FakeCoverageResp(status, text)
+
+        class _FakeCoverageClient:
+            def __init__(self, urls, answers, base_url="https://zavia-magazine.vercel.app"):
+                self.base_url = base_url
+                self.session = _FakeCoverageSession(answers)
+                self._urls = urls
+
+            def get_sitemap_urls(self):
+                return list(self._urls)
+
+        def _listing_page(article_slugs):
+            links = "".join(
+                f'<a href="/article/{slug}">Read it</a>' for slug in article_slugs)
+            return "<html><body><h1>Listing</h1>" + links + "</body></html>"
+
+        dev = "https://zaviamagazine.dev"
+        # The homepage is deliberately NOT in this fake sitemap, so
+        # the homepage fallback kicks in: it is fetched on the
+        # client's base_url (vercel.app), and its relative article
+        # links resolve to that host — they must still match the
+        # sitemap entries on zaviamagazine.dev (comparison is by
+        # path, not host).
+        sitemap_urls = [
+            dev + "/category/students",
+            dev + "/category/life",
+            dev + "/category/broken",
+            dev + "/category/slow",
+            dev + "/article/in-sitemap-one",
+            dev + "/article/in-sitemap-two",
+            dev + "/article/never-linked",
+        ]
+        pages = {
+            "https://zavia-magazine.vercel.app/": (200, _listing_page(["in-sitemap-one", "missing-article"])),
+            dev + "/category/students": (200, _listing_page(["in-sitemap-two"])),
+            dev + "/category/life": (200, _listing_page(["in-sitemap-one"])),
+            dev + "/category/broken": (404, ""),
+            dev + "/category/slow": ConnectionError("timed out"),
+        }
+        fake_client = _FakeCoverageClient(sitemap_urls, pages)
+        seen = []
+        report = check_sitemap_coverage(fake_client, progress=lambda d, t: seen.append((d, t)))
+        clean_client = _FakeCoverageClient(
+            [dev + "/", dev + "/article/in-sitemap-one"],
+            {dev + "/": (200, _listing_page(["in-sitemap-one"]))},
+            base_url=dev)
+        clean = check_sitemap_coverage(clean_client)
+        offline_ok = (
+            report["total_sitemap_articles"] == 3
+            and report["linked_articles"] == 3
+            and len(report["missing"]) == 1
+            and report["missing"][0]["url"] == dev + "/article/missing-article"
+            and report["missing"][0]["found_on"] == ["https://zavia-magazine.vercel.app/"]
+            and not report["ok"]
+            and len(report["skipped"]) == 1 and report["skipped"][0] == {"url": dev + "/category/broken", "status": 404}
+            and len(report["unchecked"]) == 1 and report["unchecked"][0]["url"] == dev + "/category/slow"
+            and len(report["listing_pages"]) == 3
+            and len(seen) == 5 and seen[-1] == (5, 5)
+            and "1 missing from the sitemap" in report["summary"]
+            and clean["ok"] and clean["missing"] == []
+            and "all of them in the sitemap" in clean["summary"])
+        detail_offline = (f"mixed: linked={report['linked_articles']}, missing={len(report['missing'])}, "
+                          f"skipped={len(report['skipped'])}, unchecked={len(report['unchecked'])}, "
+                          f"ok={report['ok']}; clean: ok={clean['ok']}, missing={len(clean['missing'])}")
+        # Live run: structure only — a real missing article is a
+        # finding, not a broken test, so ok is not asserted here.
+        try:
+            live = check_sitemap_coverage(client)
+            live_ok = (live["total_sitemap_articles"] > 0 and live["linked_articles"] > 0
+                       and isinstance(live["missing"], list) and isinstance(live["ok"], bool)
+                       and len(live["listing_pages"]) >= 1)
+            detail = detail_offline + (f"; live: {live['total_sitemap_articles']} sitemap articles, "
+                                       f"{live['linked_articles']} linked, {len(live['missing'])} missing, "
+                                       f"{len(live['listing_pages'])} listing pages, ok={live['ok']}")
+            ok = offline_ok and live_ok
+        except ZaviaError as exc:
+            ok, detail = False, detail_offline + f"; live run failed: {exc}"
+    except Exception as exc:
+        ok, detail = False, f"{type(exc).__name__}: {exc}"
+    results.append(("Sitemap coverage check (offline fake sitemap + live run)", ok, detail))
+
     print("Zavia agent — smoke test (no token needed)")
     print("-" * 55)
     all_ok = True

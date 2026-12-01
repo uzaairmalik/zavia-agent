@@ -71,6 +71,16 @@
   noindexed, and a non-200 page is skipped (its noindex tag, if
   any, does not matter — the page is already broken or redirected,
   and the liveness check reports that).
+- check_sitemap_coverage(): the sitemap-vs-live comparison — fetch
+  the listing pages (the homepage + every category page in the
+  sitemap), collect the article links they show, and list the
+  articles that are linked live but MISSING from the sitemap.
+  Google discovers pages through the sitemap, so a live article
+  that is not in it may never get indexed. A listing page that
+  could not be fetched is "unchecked", not a failure — and only
+  the first page of each listing is checked, so an article on page
+  2 of a category is not seen here (the homepage shows the newest
+  articles, so a just-published one still shows up).
 - find_duplicate_meta(results): titles / meta descriptions shared by
   more than one article — Google shows the same title/snippet for
   both, so each article needs its own. Used by the bulk check and the
@@ -1574,6 +1584,150 @@ def check_sitemap_noindex(client=None, limit=400, timeout=10, progress=None):
         "total_urls": len(urls),
         "checked": checked,
         "noindexed": noindexed,
+        "skipped": skipped,
+        "unchecked": unchecked,
+        "ok": ok,
+        "summary": "; ".join(parts) + ".",
+    }
+
+
+def check_sitemap_coverage(client=None, timeout=10, progress=None):
+    """Sitemap coverage: articles the live site links to but the sitemap misses.
+
+    The sitemap is how Google discovers Zavia's pages — an article
+    that is live and linked from the homepage or a category page but
+    NOT in the sitemap may never get indexed. That happens when an
+    article is published but the sitemap has not picked it up yet
+    (Vercel deploys take ~30 minutes), or when an article is lost
+    from the sitemap after a database problem while the page itself
+    still loads.
+
+    Listing pages: the homepage ("/") plus every /category/* page
+    listed in the sitemap. Each is fetched, its internal /article/
+    links are collected, and those links are compared with the
+    article URLs in the sitemap. Only the first page of each listing
+    is checked — an article on page 2 of a category is not seen
+    here. The homepage shows the newest articles, so a
+    just-published article still shows up.
+
+    Comparison is by path only ("/article/my-slug"), so a link
+    written on the vercel.app host still matches a sitemap entry on
+    zaviamagazine.dev. A listing page that returns a non-200 status
+    is skipped (its links cannot be seen), and one whose fetch fails
+    outright (timeout, DNS, ...) is "unchecked" — unknown, not
+    missing (the same rule as the noindex and og:image checks, so a
+    slow page does not cry wolf).
+
+    progress: optional callback called as progress(done, total) after
+    each listing page.
+
+    Returns a dict:
+    {
+      "total_sitemap_articles": int,
+      "listing_pages": [{"url": str, "status": int|None, "articles_found": int}, ...],
+      "linked_articles": int,   # unique article paths found on the listing pages
+      "missing": [{"url": str, "found_on": [str, ...]}, ...],
+                # articles linked live but not in the sitemap; found_on
+                # lists the listing pages that link to them
+      "skipped": [{"url": str, "status": int}, ...],   # non-200 listing pages
+      "unchecked": [{"url": str, "error": str}, ...],   # listing pages whose fetch failed
+      "ok": bool,   # True when no linked article is missing from the sitemap
+      "summary": str,
+    }
+    A missing article is a warning, not a failure — the article
+    loads and ranks, Google just may not discover it through the
+    sitemap. Fix it by waiting for the next deploy (a fresh publish
+    takes ~30 minutes to reach the sitemap) or, if it is still
+    missing after that, by re-publishing the article at the same slug.
+    """
+    client = client or ZaviaClient()
+    urls = client.get_sitemap_urls()
+    sitemap_host = urlparse(urls[0]).netloc if urls else "zaviamagazine.dev"
+    article_paths = set()
+    for url in urls:
+        if "/article/" in urlparse(url).path:
+            article_paths.add(urlparse(url).path.rstrip("/") or "/")
+    # Listing pages: the homepage + every category page the sitemap
+    # lists. (Tools, games, guides and Quran pages do not list
+    # articles, so they are not listing pages.)
+    listing_urls = []
+    seen = set()
+    for url in urls:
+        path = urlparse(url).path.rstrip("/") or "/"
+        if path == "/" or path.startswith("/category/"):
+            if url not in seen:
+                seen.add(url)
+                listing_urls.append(url)
+    # The homepage may not be in the sitemap on a bad day — check it
+    # anyway, since it is the page that shows the newest articles.
+    # Compare by path, not by URL string: the sitemap lists the
+    # homepage on zaviamagazine.dev while the client's base URL is
+    # the vercel.app host — the same page on two hosts must not be
+    # fetched twice.
+    homepage_url = client.base_url + "/"
+    homepage_in_sitemap = any(
+        (urlparse(u).path.rstrip("/") or "/") == "/" for u in urls)
+    if not homepage_in_sitemap:
+        listing_urls.insert(0, homepage_url)
+    missing = {}  # path -> {"url": str, "found_on": [str, ...]}
+    listing_pages = []
+    skipped = []
+    unchecked = []
+    linked = set()
+    for i, page_url in enumerate(listing_urls, 1):
+        try:
+            # Plain session GET (no client retries — a listing page
+            # that needs three attempts is slow enough to count as
+            # unchecked, and a retry would hide a flapping database).
+            resp = client.session.get(page_url, timeout=timeout)
+            status, html_text = resp.status_code, resp.text
+        except Exception as exc:  # network error, timeout, DNS, ...
+            unchecked.append({"url": page_url, "error": str(exc)[:120]})
+            if progress:
+                progress(i, len(listing_urls))
+            continue
+        if status != 200:
+            # A broken listing page's links cannot be seen — its
+            # articles are unknown, not missing (the liveness check
+            # is the one that reports the broken page).
+            skipped.append({"url": page_url, "status": status})
+            if progress:
+                progress(i, len(listing_urls))
+            continue
+        found = 0
+        for link in _internal_page_links(html_text, page_url):
+            path = urlparse(link).path.rstrip("/") or "/"
+            if "/article/" not in path:
+                continue
+            found += 1
+            linked.add(path)
+            if path not in article_paths:
+                entry = missing.setdefault(
+                    path, {"url": f"https://{sitemap_host}{path}", "found_on": []})
+                if page_url not in entry["found_on"]:
+                    entry["found_on"].append(page_url)
+        listing_pages.append({"url": page_url, "status": status, "articles_found": found})
+        if progress:
+            progress(i, len(listing_urls))
+    missing_list = [missing[path] for path in sorted(missing)]
+    ok = not missing_list
+    parts = [f"Checked {len(listing_urls)} listing page(s) "
+             f"(homepage + {max(0, len(listing_urls) - 1)} category page(s)) — "
+             f"{len(linked)} article link(s) found"]
+    if missing_list:
+        parts.append(f"{len(missing_list)} missing from the sitemap: "
+                     + ", ".join(m["url"] for m in missing_list))
+    else:
+        parts.append("all of them in the sitemap")
+    if skipped:
+        parts.append(f"{len(skipped)} listing page(s) skipped (did not return 200)")
+    if unchecked:
+        parts.append(f"{len(unchecked)} listing page(s) could not be checked")
+    return {
+        "total_sitemap_articles": len(article_paths),
+        "listing_pages": listing_pages,
+        "linked_articles": len(linked),
+        "missing": missing_list,
         "skipped": skipped,
         "unchecked": unchecked,
         "ok": ok,

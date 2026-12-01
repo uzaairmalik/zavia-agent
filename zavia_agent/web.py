@@ -19,8 +19,8 @@ from flask import Flask, abort, render_template_string, request, send_from_direc
 from .client import ZaviaClient, ZaviaError
 from .health import check_site
 from .report import REPORTS_DIR, latest_report_info, list_reports
-from .seo import (check_crawl_files, check_sitemap, check_sitemap_live,
-                   check_sitemap_noindex, check_sitemap_pages)
+from .seo import (check_crawl_files, check_sitemap, check_sitemap_coverage,
+                   check_sitemap_live, check_sitemap_noindex, check_sitemap_pages)
 
 app = Flask(__name__)
 
@@ -97,6 +97,9 @@ PAGE = """<!doctype html>
 <form method="post" action="/noindex-check"><button type="submit">Check for noindex pages (sitemap pages Google is told NOT to index)</button></form>
 <p class="note">Every URL in the sitemap, checked for a noindex tag — a page that tells Google not to index it never ranks, even though the sitemap lists it. Takes a minute or so.</p>
 {% if noindex_msg %}<p class="msg">{{ noindex_msg }}</p>{% endif %}
+<form method="post" action="/coverage-check"><button type="submit">Check sitemap coverage (articles linked live but missing from the sitemap)</button></form>
+<p class="note">The homepage and category pages link to articles Google should find — if one is live and linked but not in the sitemap, Google may never discover it. Takes a few seconds.</p>
+{% if coverage_msg %}<p class="msg">{{ coverage_msg }}</p>{% endif %}
 </div>
 
 <div class="card">
@@ -176,7 +179,7 @@ def home():
     return render_template_string(
         PAGE, health=health, health_error=health_error,
         article_count=article_count, token_set=bool(client.token),
-        publish_msg="", seo_msg="", sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", reports=latest_report_info(),
+        publish_msg="", seo_msg="", sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", reports=latest_report_info(),
     )
 
 
@@ -233,7 +236,7 @@ def publish():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg=msg, seo_msg="",
-        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", reports=latest_report_info(),
+        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", reports=latest_report_info(),
     )
 
 
@@ -261,7 +264,7 @@ def seo():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg="", seo_msg=msg,
-        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", reports=latest_report_info(),
+        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", reports=latest_report_info(),
     )
 
 
@@ -294,7 +297,7 @@ def sitemap_check():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg="", seo_msg="",
-        sitemap_msg=msg, crawl_msg="", pages_msg="", noindex_msg="", reports=latest_report_info(),
+        sitemap_msg=msg, crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", reports=latest_report_info(),
     )
 
 
@@ -328,7 +331,7 @@ def crawl_check():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg="", seo_msg="",
-        sitemap_msg="", crawl_msg=msg, pages_msg="", noindex_msg="", reports=latest_report_info(),
+        sitemap_msg="", crawl_msg=msg, pages_msg="", noindex_msg="", coverage_msg="", reports=latest_report_info(),
     )
 
 
@@ -362,7 +365,7 @@ def pages_check():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg="", seo_msg="",
-        sitemap_msg="", crawl_msg="", pages_msg=msg, noindex_msg="", reports=latest_report_info(),
+        sitemap_msg="", crawl_msg="", pages_msg=msg, noindex_msg="", coverage_msg="", reports=latest_report_info(),
     )
 
 
@@ -397,7 +400,46 @@ def noindex_check():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg="", seo_msg="",
-        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg=msg, reports=latest_report_info(),
+        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg=msg, coverage_msg="", reports=latest_report_info(),
+    )
+
+
+@app.route("/coverage-check", methods=["POST"])
+def coverage_check():
+    """Compare the sitemap with the articles the live site links to."""
+    client = _client()
+    try:
+        report = check_sitemap_coverage(client)
+        lines = [report["summary"]]
+        if report["missing"]:
+            lines.append("Missing from the sitemap (Google may never discover these):")
+            for item in report["missing"]:
+                lines.append(f"  - {item['url']}  (linked from: {', '.join(item['found_on'])})")
+            lines.append("Fix a missing article by waiting for the next deploy (a fresh "
+                         "publish takes ~30 minutes to reach the sitemap) or, if it is "
+                         "still missing after that, by re-publishing it at the same slug.")
+        if report["skipped"]:
+            lines.append("Listing pages skipped (did not return 200):")
+            for item in report["skipped"]:
+                lines.append(f"  - {item['url']}  (HTTP {item['status']})")
+        if report["unchecked"]:
+            lines.append("Listing pages that could not be checked (unknown, not missing):")
+            for item in report["unchecked"]:
+                lines.append(f"  - {item['url']}  ({item['error']})")
+        msg = "\n".join(lines)
+    except ZaviaError as exc:
+        msg = "Sitemap coverage check failed:\n" + str(exc)
+    except Exception as exc:
+        msg = f"Unexpected error ({type(exc).__name__}): {exc}"
+    try:
+        health = check_site(client, retries=1, delay=0)
+        article_count = health["sitemap"].get("count")
+    except Exception:
+        health, article_count = None, None
+    return render_template_string(
+        PAGE, health=health, health_error="", article_count=article_count,
+        token_set=bool(client.token), publish_msg="", seo_msg="",
+        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg=msg, reports=latest_report_info(),
     )
 
 

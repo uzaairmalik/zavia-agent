@@ -17,6 +17,7 @@ Or run one job directly (no menu):
     python -m zavia_agent.cli --crawl-check
     python -m zavia_agent.cli --pages-check
     python -m zavia_agent.cli --noindex-check
+    python -m zavia_agent.cli --coverage-check
     python -m zavia_agent.cli --list
     python -m zavia_agent.cli --publish examples/sample-article.md
     python -m zavia_agent.cli --update update.json
@@ -36,9 +37,10 @@ from .health import check_site
 from .report import (compare_reports, default_report_path, load_previous_state,
                      run_audit, write_report, write_seo_report)
 from .seo import (check_article, check_articles, check_crawl_files,
-                   check_links, check_sitemap, check_sitemap_live,
-                   check_sitemap_noindex, check_sitemap_pages,
-                   check_sitemap_seo, find_junk_articles)
+                   check_links, check_sitemap, check_sitemap_coverage,
+                   check_sitemap_live, check_sitemap_noindex,
+                   check_sitemap_pages, check_sitemap_seo,
+                   find_junk_articles)
 
 
 # ---------------------------------------------------------------- front-matter
@@ -376,6 +378,33 @@ def do_noindex_check(client):
     return report
 
 
+def do_coverage_check(client):
+    """Check the sitemap covers every article the live site links to.
+
+    Returns the report dict (so --coverage-check can exit non-zero
+    when a linked article is missing from the sitemap).
+    """
+    print("\nSitemap coverage check — comparing the sitemap with the articles the homepage and category pages actually link to...")
+    report = check_sitemap_coverage(client)
+    print("\n" + report["summary"])
+    if report["missing"]:
+        print("Missing from the sitemap (Google may never discover these — they are live and linked, but not listed):")
+        for item in report["missing"]:
+            print(f"  - {item['url']}  (linked from: {', '.join(item['found_on'])})")
+        print("\nFix a missing article by waiting for the next deploy (a fresh "
+              "publish takes ~30 minutes to reach the sitemap) or, if it is "
+              "still missing after that, by re-publishing it at the same slug.")
+    if report["skipped"]:
+        print("Listing pages skipped (did not return 200 — their links could not be seen):")
+        for item in report["skipped"]:
+            print(f"  - {item['url']}  (HTTP {item['status']})")
+    if report["unchecked"]:
+        print("Listing pages that could not be checked (unknown, not missing):")
+        for item in report["unchecked"]:
+            print(f"  - {item['url']}  ({item['error']})")
+    return report
+
+
 def do_config(client):
     print("\nConfig / status")
     print(f"  Site (base URL): {client.base_url}")
@@ -448,6 +477,7 @@ MENU = """
  14  Crawl-files check (/robots.txt + /llms.txt — what crawlers read first)
  15  Pages check (every non-article page in the sitemap — tools, games, guides, Quran)
  16  Noindex check (sitemap pages that tell Google NOT to index them)
+ 17  Sitemap coverage check (articles linked live but missing from the sitemap)
   0  Exit
 =============================================
 """
@@ -511,8 +541,10 @@ def interactive(client):
                 do_pages_check(client)
             elif choice == "16":
                 do_noindex_check(client)
+            elif choice == "17":
+                do_coverage_check(client)
             else:
-                print(f"'{choice}' is not on the menu. Pick a number 0-16.")
+                print(f"'{choice}' is not on the menu. Pick a number 0-17.")
         except FileNotFoundError as exc:
             print(f"\nFile not found: {exc.filename or exc}. Check the path and try again.")
         except ZaviaError as exc:
@@ -552,6 +584,8 @@ def main(argv=None):
                         help="Check SEO basics on every non-article page in the sitemap (tools, games, guides, Quran pages, homepage) and exit.")
     parser.add_argument("--noindex-check", action="store_true",
                         help="Check every URL in the sitemap for a noindex tag (pages that tell Google NOT to index them) and exit.")
+    parser.add_argument("--coverage-check", action="store_true",
+                        help="Compare the sitemap with the articles the homepage and category pages link to, and list the ones missing from the sitemap and exit.")
     args = parser.parse_args(argv)
 
     client = ZaviaClient()
@@ -576,6 +610,9 @@ def main(argv=None):
             return 0 if report["ok"] else 1
         if args.noindex_check:
             report = do_noindex_check(client)
+            return 0 if report["ok"] else 1
+        if args.coverage_check:
+            report = do_coverage_check(client)
             return 0 if report["ok"] else 1
         if args.seo:
             if args.all:
