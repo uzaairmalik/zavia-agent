@@ -88,6 +88,13 @@
 - check_links(slug=None): fetch one article page (or the homepage when
   no slug is given), find its internal links, and report any that
   return a non-200 status — broken internal links hurt SEO.
+- check_external_links(slug=None): the same idea for the links that
+  leave the site — fetch one article page (or the homepage), find the
+  links to OTHER sites inside the article body, and report any that
+  do not load. A 404/410 (or another 4xx/5xx) is broken; a 401/403/429/999
+  means the site refused to answer a bot, so it is "blocked" — unknown,
+  not broken; a fetch that fails outright is "unchecked" for the same
+  reason. A dead outbound link sends readers (and Google) nowhere.
 - check_crawl_files(): fetch /robots.txt and /llms.txt — the two files
   crawlers read before anything else. A robots.txt that Disallows /
   for every crawler would stop Google crawling the whole site, so
@@ -1912,6 +1919,231 @@ def check_links(client=None, slug=None, max_links=60, timeout=10):
     return {
         "page_url": page_url, "page_status": page_status, "links": links,
         "broken": broken, "checked": len(links), "skipped": skipped,
+        "ok": ok, "summary": "; ".join(parts) + ".",
+    }
+
+
+# ---------------------------------------------------------------- external links
+# (Day 19): the links that LEAVE the site. check_links() above only
+# checks internal links — it deliberately drops every link to another
+# site — so a source link in an article that 404s (a course page that
+# moved, a tool that shut down) went unnoticed. A dead outbound link
+# sends readers nowhere and tells Google the page is not looked after.
+#
+# Two rules keep this honest instead of crying wolf:
+# - The check sends a browser-like User-Agent. Many sites answer 403
+#   to the default python-requests one, and a 403 from a site that
+#   blocks bots is not a broken link — it is a link that could not
+#   be verified. The same goes for 401 (a login wall), 429 (rate
+#   limit) and 999 (LinkedIn's bot-block status): those are
+#   "blocked", not broken.
+# - Only the links inside the article body (<article> tag) are
+#   checked. The page chrome (nav, footer) is full of social links
+#   (Facebook, Instagram, X, LinkedIn) that almost always block bots
+#   — checking them would fill every run with "blocked" noise about
+#   links Uzair never wrote. A page with no <article> tag (the
+#   homepage) falls back to the whole page.
+EXTERNAL_UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"}
+# Statuses that mean "the site refused to answer a bot" rather than
+# "this link is dead" — unknown, not broken (see above). 999 is
+# LinkedIn's bot-block status: it answers 999 to automated requests
+# instead of the profile page, so a LinkedIn link is never "broken"
+# on a 999 — it just could not be verified.
+BLOCKED_STATUSES = (401, 403, 429, 999)
+# Dead for good: 404 (gone) and 410 (gone on purpose). Other 4xx/5xx
+# are broken too — the link does not load.
+# Asset files are not links to check (a link to a .js file is a
+# script, not a reference); a .pdf IS checked — a linked guide that
+# moved is exactly the kind of dead reference this finds.
+EXTERNAL_SKIP_EXTENSIONS = (".js", ".css", ".png", ".jpg", ".jpeg", ".webp", ".svg", ".ico", ".woff", ".woff2", ".xml")
+# Share buttons, not references: Zavia renders its share buttons
+# (Facebook / X / WhatsApp / LinkedIn ...) INSIDE the <article>
+# tag, so the body scope alone does not keep them out. They are the
+# same four links on every article and they are not the article's
+# sources — checking them would fill every run with the same noise.
+# (host substring, path prefix) — a link matches when its host
+# contains the first part and its path starts with the second.
+SHARE_LINK_PATTERNS = (
+    ("facebook.com", "/sharer/"),
+    ("twitter.com", "/intent/"),
+    ("x.com", "/intent/"),
+    ("wa.me", "/"),
+    ("linkedin.com", "/sharing/share-offsite/"),
+    ("t.me", "/share/"),
+    ("telegram.me", "/share/"),
+    ("pinterest.com", "/pin/create/"),
+    ("reddit.com", "/submit"),
+)
+MAX_EXTERNAL_LINKS = 40
+
+
+def _external_links(html_text, page_url):
+    """Pull the EXTERNAL links out of a page's HTML.
+
+    Only links inside the article body (<article> tag) when the page
+    has one — the nav/footer social links are not the article's
+    references (see the note above). A page with no <article> tag
+    falls back to the whole page.
+
+    Keeps: http(s) links to hosts that are not Zavia's own. Drops:
+    anchors (#...), mailto:/tel:/javascript:, relative links (they
+    are internal by definition), asset files, share-button links
+    (Facebook/X/WhatsApp/LinkedIn share endpoints — they are the same
+    buttons on every article, not the article's sources), and Zavia's
+    own hosts.
+    Returns a list of unique absolute URLs, in the order they first
+    appear. HTML entities in the href (&amp; in a query string) are
+    unescaped first — a browser decodes them before fetching, and
+    fetching the raw text can return HTTP 400 (the same trap as the
+    Day 14 picture URLs).
+    """
+    body = html_text or ""
+    match = ARTICLE_RE.search(body)
+    if match:
+        body = match.group(1)
+    seen = []
+    seen_set = set()
+    for href in LINK_HREF_RE.findall(body):
+        href = (href or "").strip()
+        if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
+            continue
+        # Unescape entities before resolving (see the note above).
+        href = html.unescape(href)
+        absolute = urljoin(page_url, href)
+        parsed = urlparse(absolute)
+        if parsed.scheme not in ("http", "https"):
+            continue
+        if not parsed.netloc or parsed.netloc in INTERNAL_HOSTS:
+            continue  # internal link — check_links()'s job, not this one
+        lowered = (parsed.path or "/").lower()
+        if any(lowered.endswith(ext) for ext in EXTERNAL_SKIP_EXTENSIONS):
+            continue
+        # Share buttons (see SHARE_LINK_PATTERNS above) — the same
+        # buttons on every article, not the article's sources.
+        if any(host_part in parsed.netloc and lowered.startswith(path_prefix)
+               for host_part, path_prefix in SHARE_LINK_PATTERNS):
+            continue
+        # Drop the #fragment — two links to the same page are one check.
+        clean = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+        if parsed.query:
+            clean += "?" + parsed.query
+        if clean not in seen_set:
+            seen_set.add(clean)
+            seen.append(clean)
+    return seen
+
+
+def check_external_links(client=None, slug=None, max_links=MAX_EXTERNAL_LINKS, timeout=10):
+    """Scan one page's EXTERNAL links and report the broken ones.
+
+    slug: an article slug to scan, or None to scan the homepage.
+    Only links to other sites inside the article body are checked
+    (see _external_links); at most max_links are fetched so a
+    link-heavy page stays quick.
+
+    Classification (see the note above — a bot-blocked site is not a
+    broken link):
+    - 2xx: the link loads — OK.
+    - 404 / 410 / other 4xx / 5xx: broken — the page is gone.
+    - 401 / 403 / 429 / 999: "blocked" — the site refused to answer a
+      bot (login wall, bot block, rate limit, LinkedIn's 999).
+      Unknown, not broken.
+    - Fetch failed outright (timeout, DNS, ...): "unchecked" —
+      unknown, not broken (the same rule as the og:image and
+      broken-image checks).
+
+    Returns a dict:
+    {
+      "page_url": str, "page_status": int|None,
+      "links": [{"url": str, "status": int|None, "error": str|None, "note": str}, ...],
+      "broken": [{"url": str, "status": int|None, "error": str|None}, ...],
+      "blocked": [{"url": str, "status": int}, ...],   # 401/403/429 — could not verify
+      "unchecked": [{"url": str, "error": str}, ...],   # fetch failed — unknown, not broken
+      "checked": int, "skipped": int,   # skipped = found but over max_links
+      "ok": bool,   # True when the page loaded AND no link is broken
+      "summary": str,
+    }
+    Blocked and unchecked links do not change `ok` — only a broken
+    link fails the check (exit 1).
+    """
+    client = client or ZaviaClient()
+    if slug:
+        info = client.get_article(slug)
+        page_url, page_status, html_text = info["url"], info["status"], info.get("html") or ""
+    else:
+        page_url = client.base_url + "/"
+        try:
+            resp = client.session.get(page_url, timeout=timeout)
+            page_status, html_text = resp.status_code, resp.text
+        except Exception as exc:  # network error, timeout, DNS, ...
+            return {
+                "page_url": page_url, "page_status": None, "links": [],
+                "broken": [], "blocked": [], "unchecked": [],
+                "checked": 0, "skipped": 0, "ok": False,
+                "summary": f"Homepage could not be loaded: {str(exc)[:120]}",
+            }
+    if page_status != 200:
+        return {
+            "page_url": page_url, "page_status": page_status, "links": [],
+            "broken": [], "blocked": [], "unchecked": [],
+            "checked": 0, "skipped": 0, "ok": False,
+            "summary": f"Page {page_url} returned HTTP {page_status} — cannot scan its links.",
+        }
+    urls = _external_links(html_text, page_url)
+    to_check, skipped = urls[:max_links], max(0, len(urls) - max_links)
+    links = []
+    broken = []
+    blocked = []
+    unchecked = []
+    # A fake/test client has no session — then the links cannot be
+    # fetched, so no claim is made either way (every link is
+    # unchecked, and no warning is given beyond that). A real client
+    # always has one.
+    session = getattr(client, "session", None)
+    for url in to_check:
+        if session is None:
+            links.append({"url": url, "status": None, "error": "no HTTP session — could not check", "note": "unchecked"})
+            unchecked.append({"url": url, "error": "no HTTP session — could not check"})
+            continue
+        try:
+            # stream=True: only the headers are read — the page
+            # itself is never downloaded, this is just a liveness
+            # check, and the response is closed straight away.
+            # The browser User-Agent (see above): without it, many
+            # sites answer 403 to a script and a good link looks dead.
+            resp = session.get(url, timeout=timeout, stream=True, headers=EXTERNAL_UA)
+            try:
+                status = resp.status_code
+            finally:
+                resp.close()
+            if 200 <= status < 300:
+                note = "ok"
+            elif status in BLOCKED_STATUSES:
+                note = "blocked"
+                blocked.append({"url": url, "status": status})
+            else:
+                note = "broken"
+                broken.append({"url": url, "status": status, "error": None})
+            links.append({"url": url, "status": status, "error": None, "note": note})
+        except Exception as exc:  # network error, timeout, DNS, ...
+            links.append({"url": url, "status": None, "error": str(exc)[:120], "note": "unchecked"})
+            unchecked.append({"url": url, "error": str(exc)[:120]})
+    ok = not broken
+    parts = [f"Scanned {len(links)} external link(s) on {page_url}"]
+    if broken:
+        parts.append(f"{len(broken)} broken: " + ", ".join(b["url"] for b in broken))
+    else:
+        parts.append("none broken")
+    if blocked:
+        parts.append(f"{len(blocked)} blocked (site refused to answer — could not verify, not broken)")
+    if unchecked:
+        parts.append(f"{len(unchecked)} could not be checked")
+    if skipped:
+        parts.append(f"{skipped} more link(s) skipped (over the {max_links} cap)")
+    return {
+        "page_url": page_url, "page_status": page_status, "links": links,
+        "broken": broken, "blocked": blocked, "unchecked": unchecked,
+        "checked": len(links), "skipped": skipped,
         "ok": ok, "summary": "; ".join(parts) + ".",
     }
 

@@ -19,7 +19,8 @@ sys.path.insert(0, ".")  # so `zavia_agent` imports from this folder
 from zavia_agent.client import ZaviaClient, ZaviaError
 from zavia_agent.report import write_seo_report
 from zavia_agent.seo import (_article_word_count, _h1_count, _parse_robots,
-                             check_article, check_crawl_files, check_page,
+                             check_article, check_crawl_files,
+                             check_external_links, check_page,
                              check_sitemap_live, check_sitemap_noindex,
                              check_sitemap_pages, check_sitemap_seo,
                              find_duplicate_meta)
@@ -1180,6 +1181,109 @@ def main():
     except Exception as exc:
         ok, detail = False, f"{type(exc).__name__}: {exc}"
     results.append(("Sitemap coverage check (offline fake sitemap + live run)", ok, detail))
+
+    # 19. External-link scan (Day 19 — offline synthetic pages + a
+    # fake session, no network). The links inside the article body
+    # that leave Zavia are checked: a 200 loads, a 404 is broken, a
+    # 403 is "blocked" (the site refused to answer a bot — unknown,
+    # not broken), a LinkedIn 999 is "blocked" too (LinkedIn's
+    # bot-block status — it never means the profile is gone), and a
+    # fetch that fails outright is "unchecked" (unknown, not broken). Internal links, mailto: links, anchors,
+    # share-button links (Facebook sharer, WhatsApp share — Zavia
+    # renders its share buttons inside the <article> tag, so they
+    # would otherwise be the same noise on every article) and a
+    # duplicate of a good link are not counted; a link in the footer,
+    # outside the <article> body, is not counted either (the
+    # nav/footer social links would fill every run with "blocked"
+    # noise). Only a broken link fails the check — blocked and
+    # unchecked links do not. A page with only good links is OK.
+    # The cap is honoured: over 40 links, the rest are skipped.
+    try:
+        from zavia_agent.seo import _external_links
+
+        class _FakeExtResp:
+            def __init__(self, status):
+                self.status_code = status
+
+            def close(self):
+                pass
+
+        class _FakeExtSession:
+            def __init__(self, answers):
+                self._answers = answers
+
+            def get(self, url, timeout=None, stream=False, headers=None):
+                answer = self._answers.get(url, 404)
+                if isinstance(answer, Exception):
+                    raise answer
+                return _FakeExtResp(answer)
+
+        class _FakeExtClient:
+            def __init__(self, html_text, answers):
+                self._html = html_text
+                self.session = _FakeExtSession(answers)
+
+            def get_article(self, slug):
+                return {"slug": slug, "url": "https://zaviamagazine.dev/article/" + slug,
+                        "status": 200, "title": "Fake Article About Learning Python Fast", "html": self._html}
+
+        def _ext_page(body_links, footer_links=""):
+            return ("<html><head><title>Fake Article</title></head><body>"
+                    "<nav>" + footer_links + "</nav>"
+                    "<article><p>" + "word " * 350 + "</p>" + body_links + "</article>"
+                    "</body></html>")
+
+        good_link = "https://example.com/good-page"
+        broken_link = "https://example.com/gone-page"
+        blocked_link = "https://example.com/bot-blocked"
+        linkedin_link = "https://www.linkedin.com/in/fake-person"
+        slow_link = "https://example.com/slow-page"
+        answers = {good_link: 200, broken_link: 404, blocked_link: 403,
+                   linkedin_link: 999,
+                   slow_link: ConnectionError("timed out")}
+        mixed_page = _ext_page(
+            f'<a href="{good_link}">Good</a>'
+            f'<a href="{broken_link}">Broken</a>'
+            f'<a href="{blocked_link}">Blocked</a>'
+            f'<a href="{linkedin_link}">LinkedIn (999)</a>'
+            f'<a href="{slow_link}">Slow</a>'
+            f'<a href="{good_link}">Good again (duplicate)</a>'
+            '<a href="/article/another-article">Internal link</a>'
+            '<a href="mailto:someone@example.com">Email me</a>'
+            '<a href="#top">Back to top</a>'
+            '<a href="https://www.facebook.com/sharer/sharer.php?u=https%3A%2F%2Fexample.com">Share on Facebook</a>'
+            '<a href="https://wa.me/?text=Share%20this">Share on WhatsApp</a>',
+            footer_links='<a href="https://facebook.com/zavia">Facebook</a>')
+        mixed = check_external_links(_FakeExtClient(mixed_page, answers), "fake")
+        clean_page = _ext_page(f'<a href="{good_link}">Good</a>')
+        clean = check_external_links(_FakeExtClient(clean_page, answers), "fake")
+        # The cap: 41 good links in the body, only 40 fetched.
+        many_links = "".join(
+            f'<a href="https://example.com/page{i}">Link {i}</a>' for i in range(41))
+        many_answers = {f"https://example.com/page{i}": 200 for i in range(41)}
+        many = check_external_links(
+            _FakeExtClient(_ext_page(many_links), many_answers), "fake")
+        extracted = _external_links(mixed_page, "https://zaviamagazine.dev/article/fake")
+        ok = (mixed["checked"] == 5 and mixed["skipped"] == 0
+              and mixed["broken"] == [{"url": broken_link, "status": 404, "error": None}]
+              and mixed["blocked"] == [{"url": blocked_link, "status": 403},
+                                       {"url": linkedin_link, "status": 999}]
+              and len(mixed["unchecked"]) == 1 and mixed["unchecked"][0]["url"] == slow_link
+              and not mixed["ok"]
+              and "1 broken" in mixed["summary"] and "2 blocked" in mixed["summary"]
+              and "1 could not be checked" in mixed["summary"]
+              and clean["ok"] and clean["checked"] == 1 and clean["broken"] == []
+              and "none broken" in clean["summary"]
+              and many["checked"] == 40 and many["skipped"] == 1 and many["ok"]
+              and extracted == [good_link, broken_link, blocked_link, linkedin_link, slow_link])
+        detail = (f"mixed: checked={mixed['checked']}, broken={len(mixed['broken'])}, "
+                  f"blocked={len(mixed['blocked'])}, unchecked={len(mixed['unchecked'])}, ok={mixed['ok']}; "
+                  f"clean: checked={clean['checked']}, ok={clean['ok']}; "
+                  f"many: checked={many['checked']}, skipped={many['skipped']}; "
+                  f"extracted={len(extracted)} links (internal/mailto/anchor/share-button/duplicate/footer dropped)")
+    except Exception as exc:
+        ok, detail = False, f"{type(exc).__name__}: {exc}"
+    results.append(("External-link scan (offline synthetic pages + fake session)", ok, detail))
 
     print("Zavia agent — smoke test (no token needed)")
     print("-" * 55)

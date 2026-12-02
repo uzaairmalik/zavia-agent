@@ -19,8 +19,9 @@ from flask import Flask, abort, render_template_string, request, send_from_direc
 from .client import ZaviaClient, ZaviaError
 from .health import check_site
 from .report import REPORTS_DIR, latest_report_info, list_reports
-from .seo import (check_crawl_files, check_sitemap, check_sitemap_coverage,
-                   check_sitemap_live, check_sitemap_noindex, check_sitemap_pages)
+from .seo import (check_crawl_files, check_external_links, check_sitemap,
+                   check_sitemap_coverage, check_sitemap_live,
+                   check_sitemap_noindex, check_sitemap_pages)
 
 app = Flask(__name__)
 
@@ -100,6 +101,11 @@ PAGE = """<!doctype html>
 <form method="post" action="/coverage-check"><button type="submit">Check sitemap coverage (articles linked live but missing from the sitemap)</button></form>
 <p class="note">The homepage and category pages link to articles Google should find — if one is live and linked but not in the sitemap, Google may never discover it. Takes a few seconds.</p>
 {% if coverage_msg %}<p class="msg">{{ coverage_msg }}</p>{% endif %}
+<form method="post" action="/external-links">
+<label>Article slug (leave empty to scan the homepage) <input name="slug" placeholder="my-article-slug"></label>
+<button type="submit">Check the external links (links to other sites — find the dead ones)</button></form>
+<p class="note">The links inside the article that leave Zavia — a source page that moved or a tool that shut down sends readers nowhere. A site that refuses to answer a bot is reported as "blocked" (could not verify), not broken. Takes a few seconds per link.</p>
+{% if external_msg %}<p class="msg">{{ external_msg }}</p>{% endif %}
 </div>
 
 <div class="card">
@@ -179,7 +185,7 @@ def home():
     return render_template_string(
         PAGE, health=health, health_error=health_error,
         article_count=article_count, token_set=bool(client.token),
-        publish_msg="", seo_msg="", sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", reports=latest_report_info(),
+        publish_msg="", seo_msg="", sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", external_msg="", reports=latest_report_info(),
     )
 
 
@@ -236,7 +242,7 @@ def publish():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg=msg, seo_msg="",
-        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", reports=latest_report_info(),
+        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", external_msg="", reports=latest_report_info(),
     )
 
 
@@ -264,7 +270,7 @@ def seo():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg="", seo_msg=msg,
-        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", reports=latest_report_info(),
+        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", external_msg="", reports=latest_report_info(),
     )
 
 
@@ -297,7 +303,7 @@ def sitemap_check():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg="", seo_msg="",
-        sitemap_msg=msg, crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", reports=latest_report_info(),
+        sitemap_msg=msg, crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", external_msg="", reports=latest_report_info(),
     )
 
 
@@ -331,7 +337,7 @@ def crawl_check():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg="", seo_msg="",
-        sitemap_msg="", crawl_msg=msg, pages_msg="", noindex_msg="", coverage_msg="", reports=latest_report_info(),
+        sitemap_msg="", crawl_msg=msg, pages_msg="", noindex_msg="", coverage_msg="", external_msg="", reports=latest_report_info(),
     )
 
 
@@ -365,7 +371,7 @@ def pages_check():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg="", seo_msg="",
-        sitemap_msg="", crawl_msg="", pages_msg=msg, noindex_msg="", coverage_msg="", reports=latest_report_info(),
+        sitemap_msg="", crawl_msg="", pages_msg=msg, noindex_msg="", coverage_msg="", external_msg="", reports=latest_report_info(),
     )
 
 
@@ -400,7 +406,7 @@ def noindex_check():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg="", seo_msg="",
-        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg=msg, coverage_msg="", reports=latest_report_info(),
+        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg=msg, coverage_msg="", external_msg="", reports=latest_report_info(),
     )
 
 
@@ -439,7 +445,45 @@ def coverage_check():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg="", seo_msg="",
-        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg=msg, reports=latest_report_info(),
+        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg=msg, external_msg="", reports=latest_report_info(),
+    )
+
+
+@app.route("/external-links", methods=["POST"])
+def external_links():
+    """Scan one article's (or the homepage's) external links."""
+    client = _client()
+    slug = (request.form.get("slug") or "").strip() or None
+    try:
+        report = check_external_links(client, slug)
+        lines = [report["summary"]]
+        if report["broken"]:
+            lines.append("Broken links (they send readers nowhere):")
+            for item in report["broken"]:
+                detail = f"HTTP {item['status']}" if item["status"] else f"error: {item['error']}"
+                lines.append(f"  - {item['url']}  ({detail})")
+        if report["blocked"]:
+            lines.append("Blocked (the site refused to answer a bot — could not verify, not broken):")
+            for item in report["blocked"]:
+                lines.append(f"  - {item['url']}  (HTTP {item['status']})")
+        if report["unchecked"]:
+            lines.append("Could not be checked (unknown, not broken):")
+            for item in report["unchecked"]:
+                lines.append(f"  - {item['url']}  ({item['error']})")
+        msg = "\n".join(lines)
+    except ZaviaError as exc:
+        msg = "External-link scan failed:\n" + str(exc)
+    except Exception as exc:
+        msg = f"Unexpected error ({type(exc).__name__}): {exc}"
+    try:
+        health = check_site(client, retries=1, delay=0)
+        article_count = health["sitemap"].get("count")
+    except Exception:
+        health, article_count = None, None
+    return render_template_string(
+        PAGE, health=health, health_error="", article_count=article_count,
+        token_set=bool(client.token), publish_msg="", seo_msg="",
+        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", external_msg=msg, reports=latest_report_info(),
     )
 
 

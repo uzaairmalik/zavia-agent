@@ -3,7 +3,7 @@
 A small, friendly, ready-to-use agent for the **Zavia blog**
 ([zaviamagazine.dev](https://zaviamagazine.dev)).
 
-It does thirteen useful jobs, and nothing else:
+It does fourteen useful jobs, and nothing else:
 
 1. **Health check** — is the site up? (homepage, sitemap, API)
 2. **Publish / update articles** — from a Markdown file or a JSON file
@@ -18,6 +18,7 @@ It does thirteen useful jobs, and nothing else:
 11. **Pages check** — every non-article page in the sitemap (the tools pages, the games, the guides, the Quran pages, the homepage) for title, meta description, H1 count and canonical — the pages the article checks never see, so a game page with no meta description or five H1s finally shows up
 12. **Noindex check** — every URL in the sitemap, checked for a `noindex` tag: a page that tells Google not to index it never ranks, even though the sitemap lists it — usually a tag left over from when the page was a draft
 13. **Sitemap coverage check** — the sitemap compared with the live site: the homepage and category pages link to articles Google should find, so any article that is live and linked but missing from the sitemap is listed (Google discovers pages through the sitemap, so a linked article that is not in it may never get indexed)
+14. **External-link scan** — one article's (or the homepage's) links to *other* sites, so a source page that moved or a tool that shut down shows up before a reader clicks it: a 404/410 (or another 4xx/5xx) is broken, while a site that refuses to answer a bot (401/403/429/999 — LinkedIn's 999 included) is reported as "blocked" — could not verify, not broken — and a fetch that fails outright is "could not be checked", not broken
 
 Built for Uzair (BCS student, Pakistan). Simple English, a little Roman
 Urdu where natural, and it never crashes on a bad input — it explains
@@ -73,6 +74,7 @@ python -m zavia_agent.cli
  15  Pages check (every non-article page in the sitemap — tools, games, guides, Quran)
  16  Noindex check (sitemap pages that tell Google NOT to index them)
  17  Sitemap coverage check (articles linked live but missing from the sitemap)
+ 18  External-link scan (one article's links to other sites — find the dead ones)
   0  Exit
 =============================================
 ```
@@ -90,6 +92,8 @@ python -m zavia_agent.cli --seo-report   # full audit + dated report under repor
 python -m zavia_agent.cli --seo --articles slug-one,slug-two --report my-report.md
 python -m zavia_agent.cli --links my-article-slug
 python -m zavia_agent.cli --links   # scan the homepage's links
+python -m zavia_agent.cli --external-links my-article-slug   # scan one article's links to other sites
+python -m zavia_agent.cli --external-links   # scan the homepage's external links
 python -m zavia_agent.cli --sitemap-check   # every URL in the sitemap, find the dead ones
 python -m zavia_agent.cli --crawl-check   # /robots.txt + /llms.txt, the files crawlers read first
 python -m zavia_agent.cli --pages-check   # every non-article page in the sitemap: title, meta description, H1, canonical
@@ -267,6 +271,45 @@ when a broken link is found, so you can run it in a script. Fix broken
 links by updating the article (menu 4 / `--update`) — a dead internal
 link tells Google the site is not looked after.
 
+### External-link scan (one article's links to other sites)
+
+```bash
+python -m zavia_agent.cli --external-links my-article-slug
+python -m zavia_agent.cli --external-links        # scan the homepage instead
+# Scanned 6 external link(s) on https://zavia-magazine.vercel.app/article/my-article-slug; none broken.
+```
+
+The internal-link scan above deliberately skips every link that leaves
+the site — so a source link in an article that 404s (a course page that
+moved, a tool that shut down) went unnoticed. This one checks only the
+links inside the article body that point at *other* sites, and reports:
+
+- **Broken** — a 404, a 410, or another 4xx/5xx: the page is gone, so
+  the link sends readers nowhere. Exit code is 1 when any link is
+  broken, so you can run it in a script. Fix a broken link by updating
+  the article (menu 4 / `--update`) — replace it with the page's new
+  address, or remove it.
+- **Blocked** — a 401, 403, 429 or 999: the site refused to answer a bot
+  (a login wall, a bot block, a rate limit, or LinkedIn's 999 — the
+  status LinkedIn answers to automated requests instead of the
+  profile page). That is *not* a broken link — it just could not be
+  verified — so it does not fail the check. The scan sends a
+  browser-like User-Agent so fewer sites block it in the first place.
+- **Could not be checked** — the fetch failed outright (a timeout, a
+  DNS error, ...). Unknown, not broken, for the same reason.
+
+Only the links inside the article body are checked — the nav and
+footer are full of social links (Facebook, Instagram, X, LinkedIn)
+that almost always block bots, and checking them would fill every run
+with "blocked" noise about links Uzair never wrote. Zavia's own share
+buttons (Facebook sharer, X intent, WhatsApp, LinkedIn share) render
+inside the article body too, so they are skipped as well — they are
+the same buttons on every article, not the article's sources. The
+homepage has no article body, so scanning it checks the whole page.
+At most 40 external links are fetched per page (the rest are reported
+as skipped). The dashboard has the same check as a button in its SEO
+card, with an optional slug box.
+
 ### Sitemap liveness check (every URL in the sitemap)
 
 ```bash
@@ -402,8 +445,8 @@ python -m zavia_agent.web
 
 Home page shows site health + article count, a form to publish an
 article, and buttons to run the SEO check, the sitemap liveness
-check, the crawl-files check, the pages check, the noindex check and
-the sitemap coverage check.
+check, the crawl-files check, the pages check, the noindex check, the
+sitemap coverage check and the external-link scan.
 
 ### Smoke test (no token needed)
 

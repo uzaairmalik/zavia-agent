@@ -13,6 +13,8 @@ Or run one job directly (no menu):
     python -m zavia_agent.cli --seo-report   (full audit + dated report, compared with the last run)
     python -m zavia_agent.cli --links my-article-slug
     python -m zavia_agent.cli --links   (scan the homepage's links)
+    python -m zavia_agent.cli --external-links my-article-slug
+    python -m zavia_agent.cli --external-links   (scan the homepage's external links)
     python -m zavia_agent.cli --sitemap-check
     python -m zavia_agent.cli --crawl-check
     python -m zavia_agent.cli --pages-check
@@ -37,10 +39,10 @@ from .health import check_site
 from .report import (compare_reports, default_report_path, load_previous_state,
                      run_audit, write_report, write_seo_report)
 from .seo import (check_article, check_articles, check_crawl_files,
-                   check_links, check_sitemap, check_sitemap_coverage,
-                   check_sitemap_live, check_sitemap_noindex,
-                   check_sitemap_pages, check_sitemap_seo,
-                   find_junk_articles)
+                   check_external_links, check_links, check_sitemap,
+                   check_sitemap_coverage, check_sitemap_live,
+                   check_sitemap_noindex, check_sitemap_pages,
+                   check_sitemap_seo, find_junk_articles)
 
 
 # ---------------------------------------------------------------- front-matter
@@ -297,6 +299,37 @@ def do_links(client, slug=None):
     return report
 
 
+def do_external_links(client, slug=None):
+    """Scan one page's external links; print each broken one.
+
+    Returns the report dict (so --external-links can exit non-zero
+    when a link is broken). A blocked or unchecked link does not fail
+    the check — the site refused to answer, or the fetch failed, so
+    its status is unknown, not broken.
+    """
+    label = f"article '{slug}'" if slug else "the homepage"
+    print(f"\nScanning the external links on {label} (the links that leave Zavia)...")
+    report = check_external_links(client, slug)
+    print("\n" + report["summary"])
+    if report["broken"]:
+        print("Broken links (fix or remove these — they send readers nowhere):")
+        for item in report["broken"]:
+            detail = f"HTTP {item['status']}" if item["status"] else f"error: {item['error']}"
+            print(f"  - {item['url']}  ({detail})")
+    if report["blocked"]:
+        print("Blocked (the site refused to answer a bot — could not verify, not broken):")
+        for item in report["blocked"]:
+            print(f"  - {item['url']}  (HTTP {item['status']})")
+    if report["unchecked"]:
+        print("Could not be checked (unknown, not broken):")
+        for item in report["unchecked"]:
+            print(f"  - {item['url']}  ({item['error']})")
+    if report["skipped"]:
+        print(f"Note: {report['skipped']} more link(s) were skipped (over the cap) — "
+              "run the scan on one article at a time to see them all.")
+    return report
+
+
 def do_crawl_files(client):
     """Check /robots.txt and /llms.txt; print each failure and warning.
 
@@ -478,6 +511,7 @@ MENU = """
  15  Pages check (every non-article page in the sitemap — tools, games, guides, Quran)
  16  Noindex check (sitemap pages that tell Google NOT to index them)
  17  Sitemap coverage check (articles linked live but missing from the sitemap)
+ 18  External-link scan (one article's links to other sites — find the dead ones)
   0  Exit
 =============================================
 """
@@ -543,8 +577,11 @@ def interactive(client):
                 do_noindex_check(client)
             elif choice == "17":
                 do_coverage_check(client)
+            elif choice == "18":
+                slug = input("Article slug to scan (or press Enter for the homepage): ").strip()
+                do_external_links(client, slug or None)
             else:
-                print(f"'{choice}' is not on the menu. Pick a number 0-17.")
+                print(f"'{choice}' is not on the menu. Pick a number 0-18.")
         except FileNotFoundError as exc:
             print(f"\nFile not found: {exc.filename or exc}. Check the path and try again.")
         except ZaviaError as exc:
@@ -568,6 +605,8 @@ def main(argv=None):
     parser.add_argument("--config", action="store_true", help="Show config/status and exit.")
     parser.add_argument("--links", metavar="SLUG", nargs="?", const="",
                         help="Scan one article's internal links for broken ones (no SLUG = scan the homepage) and exit.")
+    parser.add_argument("--external-links", metavar="SLUG", nargs="?", const="",
+                        help="Scan one article's external links (to other sites) for broken ones (no SLUG = scan the homepage) and exit.")
     parser.add_argument("--article", metavar="SLUG", help="With --seo: also check this one article slug in detail.")
     parser.add_argument("--articles", metavar="SLUGS", help="With --seo: check several article slugs at once, comma-separated (title, canonical, meta description, OG tags).")
     parser.add_argument("--all", action="store_true", help="With --seo: check EVERY article in the sitemap (full SEO audit).")
@@ -640,6 +679,9 @@ def main(argv=None):
             return 0 if report["ok"] else 1
         if args.links is not None:
             report = do_links(client, args.links or None)
+            return 0 if report["ok"] else 1
+        if args.external_links is not None:
+            report = do_external_links(client, args.external_links or None)
             return 0 if report["ok"] else 1
         if args.list:
             do_list(client)
