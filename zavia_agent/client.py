@@ -194,21 +194,38 @@ class ZaviaClient:
             raise ZaviaError("Cannot update: `slug` is required.")
         return self._post_multipart("/api/cron/update", "update", dict(update))
 
-    def get_sitemap_urls(self):
-        """Return every URL listed in /sitemap.xml (list of strings)."""
+    def get_sitemap_entries(self):
+        """Return every entry in /sitemap.xml as [{"url", "lastmod"}, ...].
+
+        `lastmod` is the <lastmod> text as written (e.g.
+        "2026-12-02T22:24:16.840Z"), or None when the entry has no
+        <lastmod> — non-article pages (tools, Quran, ...) have none.
+        """
         resp = self._request("GET", "/sitemap.xml")
         if resp.status_code != 200:
             raise ZaviaError(f"Sitemap returned HTTP {resp.status_code}.")
-        urls = []
+        entries = []
         try:
             root = ET.fromstring(resp.text)
         except ET.ParseError as exc:
             raise ZaviaError(f"Could not parse sitemap.xml ({exc}).")
-        for elem in root.iter():
-            if elem.tag.endswith("}loc") or elem.tag == "loc":
-                if elem.text:
-                    urls.append(elem.text.strip())
-        return urls
+        for url_elem in root.iter():
+            if not (url_elem.tag.endswith("}url") or url_elem.tag == "url"):
+                continue
+            loc = None
+            lastmod = None
+            for child in url_elem:
+                if child.tag.endswith("}loc") or child.tag == "loc":
+                    loc = (child.text or "").strip()
+                elif child.tag.endswith("}lastmod") or child.tag == "lastmod":
+                    lastmod = (child.text or "").strip() or None
+            if loc:
+                entries.append({"url": loc, "lastmod": lastmod})
+        return entries
+
+    def get_sitemap_urls(self):
+        """Return every URL listed in /sitemap.xml (list of strings)."""
+        return [entry["url"] for entry in self.get_sitemap_entries()]
 
     def get_homepage_status(self):
         """Return {status, has_articles, size} for the homepage."""

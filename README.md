@@ -3,7 +3,7 @@
 A small, friendly, ready-to-use agent for the **Zavia blog**
 ([zaviamagazine.dev](https://zaviamagazine.dev)).
 
-It does fourteen useful jobs, and nothing else:
+It does fifteen useful jobs, and nothing else:
 
 1. **Health check** — is the site up? (homepage, sitemap, API)
 2. **Publish / update articles** — from a Markdown file or a JSON file
@@ -19,6 +19,7 @@ It does fourteen useful jobs, and nothing else:
 12. **Noindex check** — every URL in the sitemap, checked for a `noindex` tag: a page that tells Google not to index it never ranks, even though the sitemap lists it — usually a tag left over from when the page was a draft
 13. **Sitemap coverage check** — the sitemap compared with the live site: the homepage and category pages link to articles Google should find, so any article that is live and linked but missing from the sitemap is listed (Google discovers pages through the sitemap, so a linked article that is not in it may never get indexed)
 14. **External-link scan** — one article's (or the homepage's) links to *other* sites, so a source page that moved or a tool that shut down shows up before a reader clicks it: a 404/410 (or another 4xx/5xx) is broken, while a site that refuses to answer a bot (401/403/429/999 — LinkedIn's 999 included) is reported as "blocked" — could not verify, not broken — and a fetch that fails outright is "could not be checked", not broken
+15. **Stale articles check** — every article's last-updated date from the sitemap, so the articles not touched in over 180 days show up oldest first as refresh candidates (Google rewards fresh content — a 2025 guide slowly slides down the results until it gets new facts and a new date)
 
 Built for Uzair (BCS student, Pakistan). Simple English, a little Roman
 Urdu where natural, and it never crashes on a bad input — it explains
@@ -75,6 +76,7 @@ python -m zavia_agent.cli
  16  Noindex check (sitemap pages that tell Google NOT to index them)
  17  Sitemap coverage check (articles linked live but missing from the sitemap)
  18  External-link scan (one article's links to other sites — find the dead ones)
+ 19  Stale articles check (articles not updated in over 180 days — refresh candidates)
   0  Exit
 =============================================
 ```
@@ -99,6 +101,8 @@ python -m zavia_agent.cli --crawl-check   # /robots.txt + /llms.txt, the files c
 python -m zavia_agent.cli --pages-check   # every non-article page in the sitemap: title, meta description, H1, canonical
 python -m zavia_agent.cli --noindex-check   # every URL in the sitemap: find the ones that tell Google NOT to index them
 python -m zavia_agent.cli --coverage-check   # homepage + category pages vs the sitemap: find articles linked live but missing from it
+python -m zavia_agent.cli --stale-check   # articles not updated in over 180 days — refresh candidates, oldest first
+python -m zavia_agent.cli --stale-check --stale-days 90   # same check, with a 90-day threshold instead of 180
 python -m zavia_agent.cli --junk
 python -m zavia_agent.cli --list
 python -m zavia_agent.cli --publish examples/sample-article.md
@@ -436,6 +440,20 @@ python -m zavia_agent.cli --coverage-check
 
 Google discovers Zavia's pages through the sitemap — so an article that is live and linked from the homepage or a category page, but **not** in the sitemap, may never get indexed. That happens when an article was just published and the sitemap has not picked it up yet (Vercel deploys take ~30 minutes), or when an article was lost from the sitemap after a database problem while the page itself still loads. This check fetches the homepage and every category page in the sitemap, collects the article links they show, and lists any article that is linked live but missing from the sitemap — with the listing page(s) that link to it, so you know where it is visible. A missing article is a warning, not a failure (exit code 1): the article loads and ranks, Google just may not discover it through the sitemap. Fix it by waiting for the next deploy, or — if it is still missing after that — by re-publishing the article at the same slug. Only the first page of each listing is checked (an article on page 2 of a category is not seen here); the homepage shows the newest articles, so a just-published one still shows up. A listing page that does not return 200 is skipped and one that could not be fetched is reported as "could not be checked", not missing. The dashboard has the same check as a button in its SEO card.
 
+### Stale articles check (articles not updated in over 180 days)
+
+```bash
+python -m zavia_agent.cli --stale-check
+# Stale articles check — articles in the sitemap not updated in over 180 days...
+#
+# Checked 349 article(s) in the sitemap; none stale (all updated within 180 days); 349 fresh.
+
+python -m zavia_agent.cli --stale-check --stale-days 30
+# Checked 349 article(s) in the sitemap; 262 stale (not updated in over 30 days); 87 fresh; oldest: word-counter-guide (60 days).
+```
+
+Google rewards fresh content — an article untouched for months slowly slides down the search results, even if it was good when it was written. This check reads the `<lastmod>` date the sitemap carries for every article (one sitemap read, no per-article fetch — it takes seconds) and lists the articles not updated in over 180 days, oldest first, each with its last-updated date and age in days. Those are the refresh candidates: update one (menu 4 / `--update`) with new facts, a new date and a better title, and it shows as fresh here the next time you run the check. The threshold is 180 days by default (about six months — long enough that a genuinely evergreen guide is not nagged about, short enough that last year's news shows up); `--stale-days` changes it, e.g. `--stale-days 90` for a stricter sweep. An article with no `<lastmod>` in the sitemap (or one that does not parse as a date) is reported as "age unknown", not stale — the sitemap may simply not carry a date for it. Only articles are checked: the sitemap carries no `<lastmod>` for tools, games, Quran pages and the rest, so they have no date to judge by. A stale article is a warning, not a failure (exit code 1): the article loads and ranks, it just slowly slides down the results as it ages. The dashboard has the same check as a button in its SEO card.
+
 ### Web dashboard
 
 ```bash
@@ -446,7 +464,7 @@ python -m zavia_agent.web
 Home page shows site health + article count, a form to publish an
 article, and buttons to run the SEO check, the sitemap liveness
 check, the crawl-files check, the pages check, the noindex check, the
-sitemap coverage check and the external-link scan.
+sitemap coverage check, the stale articles check and the external-link scan.
 
 ### Smoke test (no token needed)
 

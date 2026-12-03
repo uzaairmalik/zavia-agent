@@ -1285,6 +1285,91 @@ def main():
         ok, detail = False, f"{type(exc).__name__}: {exc}"
     results.append(("External-link scan (offline synthetic pages + fake session)", ok, detail))
 
+    # 20. Stale articles check (Day 20 — offline fake sitemap
+    # entries, no network, plus a live run). The sitemap's
+    # <lastmod> date says when each article was last updated:
+    # an article older than 180 days is stale (a refresh
+    # candidate — Google rewards fresh content), listed oldest
+    # first. Exactly 180 days old is NOT stale (the threshold is
+    # "over 180 days"). A full timestamp and a plain date both
+    # parse; no <lastmod> (or one that does not parse) is
+    # "unknown" — age unknown, not stale; and a non-article URL
+    # (a tools page) is ignored — the sitemap carries no lastmod
+    # worth judging for it. A custom threshold (30 days) flags
+    # more articles. The live run asserts structure only — a
+    # real stale article is a finding, not a broken test, so ok
+    # is not asserted there.
+    try:
+        from datetime import date as _date
+
+        from zavia_agent.seo import _parse_lastmod, check_stale_articles
+
+        class _FakeStaleClient:
+            def __init__(self, entries):
+                self._entries = entries
+
+            def get_sitemap_entries(self):
+                return list(self._entries)
+
+        dev = "https://zaviamagazine.dev"
+        entries = [
+            {"url": dev + "/article/fresh-one", "lastmod": "2026-12-02T22:24:16.840Z"},
+            {"url": dev + "/article/at-threshold", "lastmod": "2026-06-06"},
+            {"url": dev + "/article/just-stale", "lastmod": "2026-06-05"},
+            {"url": dev + "/article/very-old", "lastmod": "2025-01-15T10:00:00Z"},
+            {"url": dev + "/article/no-date", "lastmod": None},
+            {"url": dev + "/article/bad-date", "lastmod": "not-a-date"},
+            {"url": dev + "/tools/some-tool", "lastmod": "2020-01-01"},
+        ]
+        today = _date(2026, 12, 3)
+        fake_client = _FakeStaleClient(entries)
+        report = check_stale_articles(fake_client, today=today)
+        short = check_stale_articles(fake_client, days=30, today=today)
+        offline_ok = (
+            _parse_lastmod("2026-12-02T22:24:16.840Z") == _date(2026, 12, 2)
+            and _parse_lastmod("2026-12-02") == _date(2026, 12, 2)
+            and _parse_lastmod("") is None
+            and _parse_lastmod("not-a-date") is None
+            and report["total_articles"] == 6
+            and report["days"] == 180
+            and report["fresh"] == 2
+            and [s["slug"] for s in report["stale"]] == ["very-old", "just-stale"]
+            and report["stale"][0]["days_old"] == 687
+            and report["stale"][1]["days_old"] == 181
+            and report["stale"][0]["lastmod"] == "2025-01-15"
+            and [u["slug"] for u in report["unknown"]] == ["no-date", "bad-date"]
+            and not report["ok"]
+            and "2 stale" in report["summary"]
+            and "oldest: very-old (687 days)" in report["summary"]
+            and short["days"] == 30
+            and [s["slug"] for s in short["stale"]] == ["very-old", "just-stale", "at-threshold"]
+            and short["fresh"] == 1
+            and not short["ok"])
+        detail_offline = (f"180 days: total={report['total_articles']}, stale={len(report['stale'])} "
+                          f"({[s['slug'] for s in report['stale']]}), fresh={report['fresh']}, "
+                          f"unknown={len(report['unknown'])}, ok={report['ok']}; "
+                          f"30 days: stale={len(short['stale'])}, fresh={short['fresh']}")
+        # Live run: structure only (a real stale article is a
+        # finding, not a broken test — ok is not asserted).
+        try:
+            live = check_stale_articles(client)
+            live_ok = (live["total_articles"] > 0 and live["days"] == 180
+                       and isinstance(live["stale"], list) and isinstance(live["unknown"], list)
+                       and isinstance(live["ok"], bool)
+                       and live["fresh"] + len(live["stale"]) + len(live["unknown"]) == live["total_articles"]
+                       and all(s["days_old"] > 180 for s in live["stale"])
+                       and [s["days_old"] for s in live["stale"]] == sorted(
+                           (s["days_old"] for s in live["stale"]), reverse=True))
+            detail = detail_offline + (f"; live: {live['total_articles']} articles, "
+                                       f"{len(live['stale'])} stale, {live['fresh']} fresh, "
+                                       f"{len(live['unknown'])} unknown, ok={live['ok']}")
+            ok = offline_ok and live_ok
+        except ZaviaError as exc:
+            ok, detail = False, detail_offline + f"; live run failed: {exc}"
+    except Exception as exc:
+        ok, detail = False, f"{type(exc).__name__}: {exc}"
+    results.append(("Stale articles check (offline fake sitemap + live run)", ok, detail))
+
     print("Zavia agent — smoke test (no token needed)")
     print("-" * 55)
     all_ok = True

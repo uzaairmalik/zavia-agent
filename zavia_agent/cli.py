@@ -20,6 +20,7 @@ Or run one job directly (no menu):
     python -m zavia_agent.cli --pages-check
     python -m zavia_agent.cli --noindex-check
     python -m zavia_agent.cli --coverage-check
+    python -m zavia_agent.cli --stale-check
     python -m zavia_agent.cli --list
     python -m zavia_agent.cli --publish examples/sample-article.md
     python -m zavia_agent.cli --update update.json
@@ -42,7 +43,8 @@ from .seo import (check_article, check_articles, check_crawl_files,
                    check_external_links, check_links, check_sitemap,
                    check_sitemap_coverage, check_sitemap_live,
                    check_sitemap_noindex, check_sitemap_pages,
-                   check_sitemap_seo, find_junk_articles)
+                   check_sitemap_seo, check_stale_articles,
+                   find_junk_articles)
 
 
 # ---------------------------------------------------------------- front-matter
@@ -438,6 +440,29 @@ def do_coverage_check(client):
     return report
 
 
+def do_stale_check(client, days=180):
+    """List the articles not updated in over `days` days, oldest first.
+
+    Returns the report dict (so --stale-check can exit non-zero when
+    an article is stale — a warning, not a failure: the article loads
+    and ranks, it just slowly slides down the results as it ages).
+    """
+    print(f"\nStale articles check — articles in the sitemap not updated in over {days} days (Google rewards fresh content)...")
+    report = check_stale_articles(client, days=days)
+    print("\n" + report["summary"])
+    if report["stale"]:
+        print("Stale articles (refresh these — new facts, a new date, a better title):")
+        for item in report["stale"]:
+            print(f"  - {item['slug']}  (last updated {item['lastmod']}, {item['days_old']} days ago)")
+        print("\nRefresh a stale article with menu 4 / --update — then it "
+              "shows as fresh here the next time you run this check.")
+    if report["unknown"]:
+        print("Articles with no usable lastmod (age unknown, not stale):")
+        for item in report["unknown"]:
+            print(f"  - {item['slug']}  (lastmod: {item['lastmod'] or 'missing'})")
+    return report
+
+
 def do_config(client):
     print("\nConfig / status")
     print(f"  Site (base URL): {client.base_url}")
@@ -512,6 +537,7 @@ MENU = """
  16  Noindex check (sitemap pages that tell Google NOT to index them)
  17  Sitemap coverage check (articles linked live but missing from the sitemap)
  18  External-link scan (one article's links to other sites — find the dead ones)
+ 19  Stale articles check (articles not updated in over 180 days — refresh candidates)
   0  Exit
 =============================================
 """
@@ -580,8 +606,10 @@ def interactive(client):
             elif choice == "18":
                 slug = input("Article slug to scan (or press Enter for the homepage): ").strip()
                 do_external_links(client, slug or None)
+            elif choice == "19":
+                do_stale_check(client)
             else:
-                print(f"'{choice}' is not on the menu. Pick a number 0-18.")
+                print(f"'{choice}' is not on the menu. Pick a number 0-19.")
         except FileNotFoundError as exc:
             print(f"\nFile not found: {exc.filename or exc}. Check the path and try again.")
         except ZaviaError as exc:
@@ -625,6 +653,10 @@ def main(argv=None):
                         help="Check every URL in the sitemap for a noindex tag (pages that tell Google NOT to index them) and exit.")
     parser.add_argument("--coverage-check", action="store_true",
                         help="Compare the sitemap with the articles the homepage and category pages link to, and list the ones missing from the sitemap and exit.")
+    parser.add_argument("--stale-check", action="store_true",
+                        help="List the articles not updated in over 180 days (refresh candidates — Google rewards fresh content) and exit.")
+    parser.add_argument("--stale-days", metavar="DAYS", type=int, default=180,
+                        help="With --stale-check: how many days without an update counts as stale (default 180).")
     args = parser.parse_args(argv)
 
     client = ZaviaClient()
@@ -652,6 +684,9 @@ def main(argv=None):
             return 0 if report["ok"] else 1
         if args.coverage_check:
             report = do_coverage_check(client)
+            return 0 if report["ok"] else 1
+        if args.stale_check:
+            report = do_stale_check(client, days=args.stale_days)
             return 0 if report["ok"] else 1
         if args.seo:
             if args.all:

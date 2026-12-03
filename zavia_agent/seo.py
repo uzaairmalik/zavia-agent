@@ -100,6 +100,13 @@
   for every crawler would stop Google crawling the whole site, so
   that is a failure; a missing robots.txt, a robots.txt with no
   Sitemap line, or a missing llms.txt are warnings.
+- check_stale_articles(days=180): read the <lastmod> date of every
+  article in the sitemap and list the ones not updated in over
+  `days` days, oldest first — Google rewards fresh content, so an
+  article untouched for months is a candidate for a refresh (new
+  facts, a new date, a better title). An article with no (or an
+  unreadable) lastmod is "unknown", not stale — the sitemap may
+  simply not carry a date for it.
 
 Nothing here needs a token — these are plain public-page checks.
 """
@@ -107,6 +114,7 @@ Nothing here needs a token — these are plain public-page checks.
 import html
 import json
 import re
+from datetime import date, datetime, timezone
 from urllib.parse import urljoin, urlparse
 
 from .client import ZaviaClient, ZaviaError
@@ -2317,6 +2325,130 @@ def check_crawl_files(client=None, timeout=10):
         "llms_found": llms_found,
         "failures": failures,
         "warnings": warnings,
+        "ok": ok,
+        "summary": "; ".join(parts) + ".",
+    }
+
+
+# ---------------------------------------------------------------- stale articles
+# (Day 20): articles the sitemap says were last updated a long time
+# ago. Google rewards fresh content — an article untouched for
+# months (a 2025 guide, a news piece from last year) slowly slides
+# down the results, and the fix is a refresh, not a rewrite: new
+# facts, a new date, a better title. The sitemap carries a <lastmod>
+# date per article, so this check needs no per-article fetch at all
+# — one sitemap read lists every stale article in seconds.
+#
+# The threshold is 180 days by default (about six months — long
+# enough that a genuinely evergreen guide is not nagged about, short
+# enough that last year's news shows up). Only articles are checked:
+# the sitemap carries no <lastmod> for tools, games, Quran pages and
+# the rest, so they have no date to judge by. An article with no
+# <lastmod> (or one that does not parse as a date) is "unknown",
+# not stale — the sitemap may simply not carry a date for it, and
+# guessing would cry wolf.
+STALE_DAYS_DEFAULT = 180
+
+
+def _parse_lastmod(value):
+    """The date in a sitemap <lastmod> value, or None when it cannot be read.
+
+    Accepts a full timestamp ("2026-12-02T22:24:16.840Z" — the form
+    Zavia writes, with a Z for UTC) and a plain date ("2026-12-02").
+    Returns a datetime.date (UTC). None when the value is empty or
+    does not parse — then the article's age is unknown, not stale.
+    """
+    text = (value or "").strip()
+    if not text:
+        return None
+    try:
+        # A trailing Z is not accepted by fromisoformat on older
+        # Pythons — spell it out as +00:00 instead.
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.date()
+    except ValueError:
+        pass
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def check_stale_articles(client=None, days=STALE_DAYS_DEFAULT, today=None):
+    """List the articles not updated in over `days` days (default 180).
+
+    Reads the sitemap once — no per-article fetch — and compares
+    each article's <lastmod> date with today. Stale articles are
+    listed oldest first (the ones most in need of a refresh), each
+    with its slug, last-updated date and age in days.
+
+    today: the "today" to measure against (a datetime.date) — None
+    means today's UTC date. It exists so tests can pin the date
+    instead of depending on the real calendar.
+
+    Returns a dict:
+    {
+      "total_articles": int,   # articles in the sitemap
+      "days": int,             # the threshold used
+      "stale": [{"slug": str, "url": str, "lastmod": str, "days_old": int}, ...],
+                               # oldest first
+      "fresh": int,            # articles updated within `days` days
+      "unknown": [{"slug": str, "url": str, "lastmod": str|None}, ...],
+                               # no (or unreadable) <lastmod> — age unknown, not stale
+      "ok": bool,   # True when no article is stale
+      "summary": str,
+    }
+    A stale article is a warning, not a failure — the article loads
+    and ranks, it just slowly slides down the results as it ages.
+    Fix it by refreshing the article (menu 4 / --update): new facts,
+    a new date, a better title — then it shows as fresh here.
+    """
+    client = client or ZaviaClient()
+    entries = client.get_sitemap_entries()
+    if today is None:
+        today = datetime.now(timezone.utc).date()
+    stale = []
+    unknown = []
+    fresh = 0
+    total = 0
+    for entry in entries:
+        url = entry.get("url") or ""
+        if "/article/" not in urlparse(url).path:
+            continue  # only articles carry a lastmod worth judging
+        total += 1
+        lastmod_text = entry.get("lastmod")
+        lastmod = _parse_lastmod(lastmod_text)
+        if lastmod is None:
+            unknown.append({"slug": _slug_of(url), "url": url, "lastmod": lastmod_text})
+            continue
+        days_old = (today - lastmod).days
+        if days_old > days:
+            stale.append({"slug": _slug_of(url), "url": url,
+                          "lastmod": lastmod.isoformat(), "days_old": days_old})
+        else:
+            fresh += 1
+    # Oldest first — the articles most in need of a refresh are on top.
+    stale.sort(key=lambda item: -item["days_old"])
+    ok = not stale
+    parts = [f"Checked {total} article(s) in the sitemap"]
+    if stale:
+        parts.append(f"{len(stale)} stale (not updated in over {days} days)")
+    else:
+        parts.append(f"none stale (all updated within {days} days)")
+    parts.append(f"{fresh} fresh")
+    if unknown:
+        parts.append(f"{len(unknown)} with no usable lastmod (age unknown, not stale)")
+    if stale:
+        oldest = stale[0]
+        parts.append(f"oldest: {oldest['slug']} ({oldest['days_old']} days)")
+    return {
+        "total_articles": total,
+        "days": days,
+        "stale": stale,
+        "fresh": fresh,
+        "unknown": unknown,
         "ok": ok,
         "summary": "; ".join(parts) + ".",
     }
