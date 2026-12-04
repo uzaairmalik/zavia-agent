@@ -21,9 +21,9 @@ from zavia_agent.report import write_seo_report
 from zavia_agent.seo import (_article_word_count, _h1_count, _parse_robots,
                              check_article, check_crawl_files,
                              check_external_links, check_page,
-                             check_sitemap_live, check_sitemap_noindex,
-                             check_sitemap_pages, check_sitemap_seo,
-                             find_duplicate_meta)
+                             check_redirects, check_sitemap_live,
+                             check_sitemap_noindex, check_sitemap_pages,
+                             check_sitemap_seo, find_duplicate_meta)
 
 
 def main():
@@ -1369,6 +1369,149 @@ def main():
     except Exception as exc:
         ok, detail = False, f"{type(exc).__name__}: {exc}"
     results.append(("Stale articles check (offline fake sitemap + live run)", ok, detail))
+
+    # 21. Redirect check (Day 21 — offline synthetic pages + a fake
+    # session, no network, plus a live run on the homepage). The
+    # broken-link scan follows redirects silently, so a link that
+    # 301s to a renamed slug looks "OK" there — this check fetches
+    # each internal link with redirects switched OFF. A 301 with a
+    # relative Location is reported with the full resolved URL; a
+    # 302 to a different path on the other Zavia host is a redirect
+    # too (the path changed — only the host staying Zavia does not
+    # make it a host redirect); a 200 loads directly;
+    # a 404 is broken (listed too, so this check does not hide it);
+    # a fetch that fails outright is unchecked (unknown, not broken). A 308
+    # to the same path on the other Zavia host (vercel.app ->
+    # zaviamagazine.dev) is a HOST redirect — the site's own domain
+    # redirect, not a stale link: it is listed separately and does
+    # not fail the check. External links, mailto: links, anchors
+    # and /api/ links are not counted, and a duplicate link is
+    # checked once. The cap is honoured: over 60 links, the rest
+    # are skipped. A page with only direct links is OK.
+    try:
+        from urllib.parse import urlparse as _urlparse
+
+        class _FakeRedirResp:
+            def __init__(self, status, location=None):
+                self.status_code = status
+                self.headers = {"Location": location} if location else {}
+
+            def close(self):
+                pass
+
+        class _FakeRedirSession:
+            def __init__(self, answers):
+                self._answers = answers
+
+            def get(self, url, timeout=None, stream=False, allow_redirects=True):
+                answer = self._answers.get(url)
+                if isinstance(answer, Exception):
+                    raise answer
+                if answer is None:
+                    return _FakeRedirResp(404)
+                status, location = answer
+                return _FakeRedirResp(status, location)
+
+        class _FakeRedirClient:
+            def __init__(self, html_text, answers):
+                self._html = html_text
+                self.session = _FakeRedirSession(answers)
+
+            def get_article(self, slug):
+                return {"slug": slug, "url": "https://zaviamagazine.dev/article/" + slug,
+                        "status": 200, "title": "Fake Article About Learning Python Fast", "html": self._html}
+
+        def _redir_page(links):
+            return ("<html><head><title>Fake Article</title></head><body>"
+                    "<article><p>" + "word " * 350 + "</p>" + links + "</article>"
+                    "</body></html>")
+
+        base = "https://zaviamagazine.dev"
+        direct_link = base + "/article/direct-page"
+        moved_link = base + "/article/old-slug"
+        moved_target = base + "/article/new-slug"
+        temp_link = base + "/article/temp-page"
+        temp_target = "https://zavia-magazine.vercel.app/article/temp-page-new"
+        host_link = base + "/article/host-page"
+        host_target = "https://zavia-magazine.vercel.app/article/host-page"
+        broken_link = base + "/article/gone-page"
+        slow_link = base + "/article/slow-page"
+        answers = {direct_link: (200, None),
+                   moved_link: (301, "/article/new-slug"),
+                   temp_link: (302, temp_target),
+                   host_link: (308, host_target),
+                   broken_link: (404, None),
+                   slow_link: ConnectionError("timed out")}
+        mixed_page = _redir_page(
+            f'<a href="{direct_link}">Direct</a>'
+            f'<a href="{moved_link}">Moved</a>'
+            f'<a href="{temp_link}">Temp</a>'
+            f'<a href="{host_link}">Host redirect</a>'
+            f'<a href="{broken_link}">Broken</a>'
+            f'<a href="{slow_link}">Slow</a>'
+            f'<a href="{moved_link}">Moved again (duplicate)</a>'
+            '<a href="https://example.com/outside">Outside link</a>'
+            '<a href="mailto:someone@example.com">Email me</a>'
+            '<a href="#top">Back to top</a>'
+            '<a href="/api/cron/publish">API route</a>')
+        mixed = check_redirects(_FakeRedirClient(mixed_page, answers), "fake")
+        clean_page = _redir_page(f'<a href="{direct_link}">Direct</a>')
+        clean = check_redirects(_FakeRedirClient(clean_page, answers), "fake")
+        many_links = "".join(f'<a href="{base}/article/page{i}">Link {i}</a>' for i in range(61))
+        many_answers = {f"{base}/article/page{i}": (200, None) for i in range(61)}
+        many = check_redirects(_FakeRedirClient(_redir_page(many_links), many_answers), "fake")
+        offline_ok = (
+            mixed["checked"] == 6 and mixed["skipped"] == 0
+            and mixed["redirects"] == [{"url": moved_link, "status": 301, "location": moved_target},
+                                       {"url": temp_link, "status": 302, "location": temp_target}]
+            and mixed["host_redirects"] == [{"url": host_link, "status": 308, "location": host_target}]
+            and mixed["broken"] == [{"url": broken_link, "status": 404, "error": None}]
+            and len(mixed["unchecked"]) == 1 and mixed["unchecked"][0]["url"] == slow_link
+            and not mixed["ok"]
+            and "2 redirect(s)" in mixed["summary"]
+            and "1 host redirect(s)" in mixed["summary"]
+            and "1 broken" in mixed["summary"]
+            and "1 could not be checked" in mixed["summary"]
+            and clean["ok"] and clean["checked"] == 1 and clean["redirects"] == []
+            and clean["host_redirects"] == []
+            and "none redirect" in clean["summary"]
+            and many["checked"] == 60 and many["skipped"] == 1 and many["ok"])
+        detail_offline = (f"mixed: checked={mixed['checked']}, redirects={len(mixed['redirects'])}, "
+                          f"host_redirects={len(mixed['host_redirects'])}, "
+                          f"broken={len(mixed['broken'])}, unchecked={len(mixed['unchecked'])}, ok={mixed['ok']}; "
+                          f"clean: checked={clean['checked']}, ok={clean['ok']}; "
+                          f"many: checked={many['checked']}, skipped={many['skipped']}")
+        # Live run on the homepage: structure only (a real redirect
+        # is a finding, not a broken test — ok is not asserted). The
+        # split itself is checked as an invariant: every host
+        # redirect keeps the same path (only the host changes) and
+        # every path redirect changes it.
+        try:
+            live = check_redirects(client)
+            live_ok = (live["page_status"] == 200 and live["checked"] >= 0
+                       and isinstance(live["redirects"], list)
+                       and isinstance(live["host_redirects"], list)
+                       and isinstance(live["broken"], list)
+                       and isinstance(live["ok"], bool)
+                       and all(isinstance(r["status"], int) and isinstance(r["url"], str)
+                               for r in live["redirects"])
+                       and all(_urlparse(r["url"]).path.rstrip("/")
+                               == _urlparse(r["location"]).path.rstrip("/")
+                               for r in live["host_redirects"] if r["location"])
+                       and all(_urlparse(r["url"]).path.rstrip("/")
+                               != _urlparse(r["location"]).path.rstrip("/")
+                               for r in live["redirects"] if r["location"])
+                       and "Scanned" in live["summary"])
+            detail = detail_offline + (f"; live homepage: {live['checked']} links checked, "
+                                       f"{len(live['redirects'])} redirect(s), "
+                                       f"{len(live['host_redirects'])} host redirect(s), "
+                                       f"{len(live['broken'])} broken, ok={live['ok']}")
+            ok = offline_ok and live_ok
+        except ZaviaError as exc:
+            ok, detail = False, detail_offline + f"; live run failed: {exc}"
+    except Exception as exc:
+        ok, detail = False, f"{type(exc).__name__}: {exc}"
+    results.append(("Redirect check (offline synthetic pages + fake session + live homepage run)", ok, detail))
 
     print("Zavia agent — smoke test (no token needed)")
     print("-" * 55)

@@ -88,6 +88,17 @@
 - check_links(slug=None): fetch one article page (or the homepage when
   no slug is given), find its internal links, and report any that
   return a non-200 status — broken internal links hurt SEO.
+- check_redirects(slug=None): the same idea for the links that
+  REDIRECT — fetch one article page (or the homepage), find its
+  internal links, and report any that answer 301/302 instead of
+  loading directly. check_links() follows redirects silently, so a
+  link that 301s to a renamed slug looks "OK" there — this one
+  catches it, with the address it points at. A redirect still
+  works, but it costs Google an extra hop, and the fix is updating
+  the link to the final URL. A redirect that only changes the host
+  (vercel.app -> zaviamagazine.dev, same path) is the site's own
+  domain redirect, not a stale link — it is listed separately and
+  does not fail the check.
 - check_external_links(slug=None): the same idea for the links that
   leave the site — fetch one article page (or the homepage), find the
   links to OTHER sites inside the article body, and report any that
@@ -1927,6 +1938,209 @@ def check_links(client=None, slug=None, max_links=60, timeout=10):
     return {
         "page_url": page_url, "page_status": page_status, "links": links,
         "broken": broken, "checked": len(links), "skipped": skipped,
+        "ok": ok, "summary": "; ".join(parts) + ".",
+    }
+
+
+# ---------------------------------------------------------------- redirects
+# (Day 21): the links that REDIRECT. check_links() above follows
+# redirects silently (requests follows them by default), so a link
+# that 301s to a renamed slug looks "OK" in the broken-link scan —
+# the agent was blind to redirects. A redirect still works, but it
+# costs Google an extra hop, and it usually means the link still
+# points at an old slug that was renamed: the fix is updating the
+# link to the final URL. This check fetches each internal link with
+# redirects switched OFF, so a 301/302 shows up with the address it
+# points at instead of being followed quietly.
+#
+# Classification:
+# - 2xx: the link loads directly — fine, no hop.
+# - 3xx with a Location header: a redirect — listed with the target
+#   (a relative Location, e.g. "/tools/x/", is resolved against the
+#   link itself, so it reads as the full URL). A redirect to the
+#   same page (a trailing-slash hop, /tools/x -> /tools/x/) is still
+#   listed: it is one hop Google does not need, even though the
+#   page loads. A 3xx with no Location header is listed too, with
+#   location None — the link redirects, but to nowhere readable.
+# - 3xx that only changes the HOST (zavia-magazine.vercel.app ->
+#   zaviamagazine.dev, same path) is the site's own domain redirect,
+#   not a stale link: the agent fetches the homepage on vercel.app
+#   (the custom domain sometimes returns HTTP 000 from some
+#   networks — see client.py), so every relative link resolves to
+#   vercel.app and 308s to zaviamagazine.dev. Those are listed
+#   separately as "host redirects" and do NOT fail the check — there
+#   is no link to fix, the site serves the same pages on both hosts
+#   and redirects between them on purpose. Only a redirect that
+#   changes the PATH (an old slug) is the actionable finding.
+# - 4xx/5xx: broken — the link does not load at all (the same
+#   finding as check_links, listed here too so this check does not
+#   hide it).
+# - Fetch failed outright (timeout, DNS, ...): "unchecked" —
+#   unknown, not broken (the same rule as the other checks, so a
+#   slow page does not cry wolf).
+
+
+def _same_path(url_a, url_b):
+    """Do two URLs point at the same page (same path + query)?
+
+    The path is compared without a trailing slash, so /tools and
+    /tools/ count as the same page — a trailing-slash hop is not a
+    renamed slug, it is the same address written two ways.
+    """
+    parsed_a = urlparse(url_a)
+    parsed_b = urlparse(url_b)
+    return (parsed_a.path.rstrip("/") == parsed_b.path.rstrip("/")
+            and parsed_a.query == parsed_b.query)
+
+
+def _cross_zavia_host(url_a, url_b):
+    """Do two URLs sit on different Zavia hosts?
+
+    True for vercel.app -> zaviamagazine.dev (and the other way) —
+    the site's two hosts. A redirect to a host that is not Zavia's
+    at all is not a host redirect: it leaves the site, so it is
+    reported as an ordinary redirect.
+    """
+    host_a = urlparse(url_a).netloc
+    host_b = urlparse(url_b).netloc
+    return host_a != host_b and host_a in INTERNAL_HOSTS and host_b in INTERNAL_HOSTS
+
+
+def check_redirects(client=None, slug=None, max_links=60, timeout=10):
+    """Scan one page's internal links and report the ones that redirect.
+
+    slug: an article slug to scan, or None to scan the homepage.
+    Only internal page links are checked (see _internal_page_links);
+    at most max_links are fetched so a link-heavy page stays quick.
+
+    Returns a dict:
+    {
+      "page_url": str, "page_status": int|None,
+      "links": [{"url": str, "status": int|None, "error": str|None,
+                 "location": str|None, "note": str}, ...],
+      "redirects": [{"url": str, "status": int, "location": str|None}, ...],
+                # redirects that change the PATH (an old slug) — the actionable finding
+      "host_redirects": [{"url": str, "status": int, "location": str|None}, ...],
+                # redirects that only change the host (vercel.app ->
+                # zaviamagazine.dev, same path) — the site's own domain
+                # redirect, not a stale link; listed, but not a failure
+      "broken": [{"url": str, "status": int|None, "error": str|None}, ...],
+      "unchecked": [{"url": str, "error": str}, ...],   # fetch failed — unknown, not broken
+      "checked": int, "skipped": int,   # skipped = found but over max_links
+      "ok": bool,   # True when the page loaded AND no link redirects to a different path or is broken
+      "summary": str,
+    }
+    A redirect is a warning, not a failure — the link still works,
+    it just costs an extra hop (and usually points at an old slug).
+    Fix it by updating the link to the final URL (menu 4 /
+    --update): the article then links straight to the page Google
+    should credit. Only a path-changing redirect or a broken link
+    changes `ok` (exit 1) — a host redirect or an unchecked link
+    does not.
+    """
+    client = client or ZaviaClient()
+    if slug:
+        info = client.get_article(slug)
+        page_url, page_status, html = info["url"], info["status"], info.get("html") or ""
+    else:
+        page_url = client.base_url + "/"
+        try:
+            resp = client.session.get(page_url, timeout=timeout)
+            page_status, html = resp.status_code, resp.text
+        except Exception as exc:  # network error, timeout, DNS, ...
+            return {
+                "page_url": page_url, "page_status": None, "links": [],
+                "redirects": [], "host_redirects": [], "broken": [], "unchecked": [],
+                "checked": 0, "skipped": 0, "ok": False,
+                "summary": f"Homepage could not be loaded: {str(exc)[:120]}",
+            }
+    if page_status != 200:
+        return {
+            "page_url": page_url, "page_status": page_status, "links": [],
+            "redirects": [], "host_redirects": [], "broken": [], "unchecked": [],
+            "checked": 0, "skipped": 0, "ok": False,
+            "summary": f"Page {page_url} returned HTTP {page_status} — cannot scan its links.",
+        }
+    urls = _internal_page_links(html, page_url)
+    to_check, skipped = urls[:max_links], max(0, len(urls) - max_links)
+    links = []
+    redirects = []
+    host_redirects = []
+    broken = []
+    unchecked = []
+    # A fake/test client has no session — then the links cannot be
+    # fetched, so no claim is made either way (every link is
+    # unchecked). A real client always has one.
+    session = getattr(client, "session", None)
+    for url in to_check:
+        if session is None:
+            links.append({"url": url, "status": None, "error": "no HTTP session — could not check",
+                          "location": None, "note": "unchecked"})
+            unchecked.append({"url": url, "error": "no HTTP session — could not check"})
+            continue
+        try:
+            # allow_redirects=False: the point of this check. With
+            # redirects on, a 301 looks like a 200 and the redirect
+            # is invisible — that is exactly what check_links does.
+            # stream=True: only the headers are read — the page
+            # itself is never downloaded, this is just a status
+            # check, and the response is closed straight away.
+            resp = session.get(url, timeout=timeout, stream=True, allow_redirects=False)
+            try:
+                status = resp.status_code
+                # A relative Location ("/tools/x/") is resolved
+                # against the link itself, so it reads as the full
+                # URL — the same rule as the link extraction above.
+                location = resp.headers.get("Location") if hasattr(resp, "headers") else None
+                if location:
+                    location = urljoin(url, location)
+            finally:
+                resp.close()
+            if 200 <= status < 300:
+                note = "ok"
+            elif 300 <= status < 400:
+                # A redirect that only changes the host (vercel.app
+                # -> zaviamagazine.dev, same path) is the site's own
+                # domain redirect, not a stale link — listed
+                # separately, and it does not fail the check. A
+                # redirect that changes the path is the actionable
+                # finding: the link still points at an old slug.
+                if location and _same_path(url, location) and _cross_zavia_host(url, location):
+                    note = "host-redirect"
+                    host_redirects.append({"url": url, "status": status, "location": location})
+                else:
+                    note = "redirect"
+                    redirects.append({"url": url, "status": status, "location": location})
+            else:
+                note = "broken"
+                broken.append({"url": url, "status": status, "error": None})
+            links.append({"url": url, "status": status, "error": None,
+                          "location": location if note in ("redirect", "host-redirect") else None, "note": note})
+        except Exception as exc:  # network error, timeout, DNS, ...
+            links.append({"url": url, "status": None, "error": str(exc)[:120],
+                          "location": None, "note": "unchecked"})
+            unchecked.append({"url": url, "error": str(exc)[:120]})
+    ok = not redirects and not broken
+    parts = [f"Scanned {len(links)} internal link(s) on {page_url}"]
+    if redirects:
+        shown = ", ".join(f"{r['url']} -> {r['location'] or '(no Location)'}" for r in redirects[:5])
+        extra = f" (+{len(redirects) - 5} more)" if len(redirects) > 5 else ""
+        parts.append(f"{len(redirects)} redirect(s): {shown}{extra}")
+    else:
+        parts.append("none redirect")
+    if host_redirects:
+        parts.append(f"{len(host_redirects)} host redirect(s) (vercel.app -> zaviamagazine.dev — the site's own domain redirect, not a stale link)")
+    if broken:
+        parts.append(f"{len(broken)} broken: " + ", ".join(b["url"] for b in broken))
+    if unchecked:
+        parts.append(f"{len(unchecked)} could not be checked")
+    if skipped:
+        parts.append(f"{skipped} more link(s) skipped (over the {max_links} cap)")
+    return {
+        "page_url": page_url, "page_status": page_status, "links": links,
+        "redirects": redirects, "host_redirects": host_redirects,
+        "broken": broken, "unchecked": unchecked,
+        "checked": len(links), "skipped": skipped,
         "ok": ok, "summary": "; ".join(parts) + ".",
     }
 

@@ -3,7 +3,7 @@
 A small, friendly, ready-to-use agent for the **Zavia blog**
 ([zaviamagazine.dev](https://zaviamagazine.dev)).
 
-It does fifteen useful jobs, and nothing else:
+It does sixteen useful jobs, and nothing else:
 
 1. **Health check** — is the site up? (homepage, sitemap, API)
 2. **Publish / update articles** — from a Markdown file or a JSON file
@@ -20,6 +20,7 @@ It does fifteen useful jobs, and nothing else:
 13. **Sitemap coverage check** — the sitemap compared with the live site: the homepage and category pages link to articles Google should find, so any article that is live and linked but missing from the sitemap is listed (Google discovers pages through the sitemap, so a linked article that is not in it may never get indexed)
 14. **External-link scan** — one article's (or the homepage's) links to *other* sites, so a source page that moved or a tool that shut down shows up before a reader clicks it: a 404/410 (or another 4xx/5xx) is broken, while a site that refuses to answer a bot (401/403/429/999 — LinkedIn's 999 included) is reported as "blocked" — could not verify, not broken — and a fetch that fails outright is "could not be checked", not broken
 15. **Stale articles check** — every article's last-updated date from the sitemap, so the articles not touched in over 180 days show up oldest first as refresh candidates (Google rewards fresh content — a 2025 guide slowly slides down the results until it gets new facts and a new date)
+16. **Redirect check** — one article's (or the homepage's) internal links that answer 301/302 instead of loading directly, with the address each one points at: the broken-link scan follows redirects silently, so a link that 301s to a renamed slug looked "OK" there — this one catches it, so the link can be updated to the final address
 
 Built for Uzair (BCS student, Pakistan). Simple English, a little Roman
 Urdu where natural, and it never crashes on a bad input — it explains
@@ -77,6 +78,7 @@ python -m zavia_agent.cli
  17  Sitemap coverage check (articles linked live but missing from the sitemap)
  18  External-link scan (one article's links to other sites — find the dead ones)
  19  Stale articles check (articles not updated in over 180 days — refresh candidates)
+ 20  Redirect check (one article's internal links that redirect — Google prefers direct links)
   0  Exit
 =============================================
 ```
@@ -103,6 +105,8 @@ python -m zavia_agent.cli --noindex-check   # every URL in the sitemap: find the
 python -m zavia_agent.cli --coverage-check   # homepage + category pages vs the sitemap: find articles linked live but missing from it
 python -m zavia_agent.cli --stale-check   # articles not updated in over 180 days — refresh candidates, oldest first
 python -m zavia_agent.cli --stale-check --stale-days 90   # same check, with a 90-day threshold instead of 180
+python -m zavia_agent.cli --redirects my-article-slug   # one article's internal links that redirect — with the address each points at
+python -m zavia_agent.cli --redirects   # scan the homepage's internal links for redirects
 python -m zavia_agent.cli --junk
 python -m zavia_agent.cli --list
 python -m zavia_agent.cli --publish examples/sample-article.md
@@ -314,6 +318,49 @@ At most 40 external links are fetched per page (the rest are reported
 as skipped). The dashboard has the same check as a button in its SEO
 card, with an optional slug box.
 
+### Redirect check (internal links that redirect)
+
+```bash
+python -m zavia_agent.cli --redirects my-article-slug
+python -m zavia_agent.cli --redirects        # scan the homepage instead
+# Scanned 14 internal link(s) on https://zavia-magazine.vercel.app/article/my-article-slug; 1 redirect(s): https://zavia-magazine.vercel.app/article/old-slug -> https://zaviamagazine.dev/article/new-slug; 13 host redirect(s) (vercel.app -> zaviamagazine.dev — the site's own domain redirect, not a stale link).
+```
+
+The broken-link scan above follows redirects silently — `requests`
+follows a 301/302 and reports the final 200 — so a link that 301s to
+a renamed slug looked "OK" there, and the agent was blind to
+redirects. This one fetches each internal link with redirects switched
+off, and reports:
+
+- **Redirect** — a 301 or 302, with the address it points at (a
+  relative `Location`, e.g. `/tools/x/`, is shown as the full URL).
+  The link still works, so this is a warning, not a failure — but it
+  costs Google an extra hop, and it usually means the link still
+  points at an old slug that was renamed. Fix it by updating the link
+  to the final address (menu 4 / `--update`) — then the article links
+  straight to the page Google should credit. Exit code is 1 when any
+  link redirects, so you can run it in a script.
+- **Host redirect** — a redirect that only changes the host
+  (`zavia-magazine.vercel.app` → `zaviamagazine.dev`, same path).
+  That is the site's own domain redirect, not a stale link: the
+  agent fetches the homepage on vercel.app (the custom domain
+  sometimes returns HTTP 000 from some networks), so every relative
+  link resolves to vercel.app and 308s to zaviamagazine.dev. Host
+  redirects are listed separately (first 5 shown) and do **not**
+  fail the check — there is no link to fix. Scanning the homepage
+  shows ~60 of them, and 0 path redirects, which is the expected
+  result.
+- **Broken** — a 4xx/5xx, listed here too so this check does not hide
+  a dead link (the same finding as the broken-link scan).
+- **Could not be checked** — the fetch failed outright (a timeout, a
+  DNS error, ...). Unknown, not broken, for the same reason.
+
+Only internal page links are checked (same-site pages only — external
+links, images, scripts, stylesheets and `/api/` routes are skipped),
+and at most 60 links are fetched per page (the rest are reported as
+skipped). The dashboard has the same check as a button in its SEO
+card, with an optional slug box.
+
 ### Sitemap liveness check (every URL in the sitemap)
 
 ```bash
@@ -464,7 +511,8 @@ python -m zavia_agent.web
 Home page shows site health + article count, a form to publish an
 article, and buttons to run the SEO check, the sitemap liveness
 check, the crawl-files check, the pages check, the noindex check, the
-sitemap coverage check, the stale articles check and the external-link scan.
+sitemap coverage check, the stale articles check, the redirect check
+and the external-link scan.
 
 ### Smoke test (no token needed)
 

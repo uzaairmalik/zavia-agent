@@ -15,6 +15,8 @@ Or run one job directly (no menu):
     python -m zavia_agent.cli --links   (scan the homepage's links)
     python -m zavia_agent.cli --external-links my-article-slug
     python -m zavia_agent.cli --external-links   (scan the homepage's external links)
+    python -m zavia_agent.cli --redirects my-article-slug
+    python -m zavia_agent.cli --redirects   (scan the homepage's internal links for redirects)
     python -m zavia_agent.cli --sitemap-check
     python -m zavia_agent.cli --crawl-check
     python -m zavia_agent.cli --pages-check
@@ -40,11 +42,11 @@ from .health import check_site
 from .report import (compare_reports, default_report_path, load_previous_state,
                      run_audit, write_report, write_seo_report)
 from .seo import (check_article, check_articles, check_crawl_files,
-                   check_external_links, check_links, check_sitemap,
-                   check_sitemap_coverage, check_sitemap_live,
-                   check_sitemap_noindex, check_sitemap_pages,
-                   check_sitemap_seo, check_stale_articles,
-                   find_junk_articles)
+                   check_external_links, check_links, check_redirects,
+                   check_sitemap, check_sitemap_coverage,
+                   check_sitemap_live, check_sitemap_noindex,
+                   check_sitemap_pages, check_sitemap_seo,
+                   check_stale_articles, find_junk_articles)
 
 
 # ---------------------------------------------------------------- front-matter
@@ -332,6 +334,44 @@ def do_external_links(client, slug=None):
     return report
 
 
+def do_redirects(client, slug=None):
+    """Scan one page's internal links; print each one that redirects.
+
+    Returns the report dict (so --redirects can exit non-zero when a
+    link redirects — a warning, not a failure: the link still works,
+    it just costs Google an extra hop and usually points at an old
+    slug).
+    """
+    label = f"article '{slug}'" if slug else "the homepage"
+    print(f"\nScanning the internal links on {label} for redirects (links that 301/302 to another address — the broken-link scan follows redirects silently, so it never shows these)...")
+    report = check_redirects(client, slug)
+    print("\n" + report["summary"])
+    if report["redirects"]:
+        print("Redirecting links (update these to point at the final address — Google prefers direct links):")
+        for item in report["redirects"]:
+            target = item["location"] or "(redirects, but gives no Location to follow)"
+            print(f"  - {item['url']}  (HTTP {item['status']} -> {target})")
+    if report["host_redirects"]:
+        print(f"Host redirects ({len(report['host_redirects'])} — vercel.app -> zaviamagazine.dev, the site's own domain redirect; not a stale link, nothing to fix):")
+        for item in report["host_redirects"][:5]:
+            print(f"  - {item['url']}  (HTTP {item['status']} -> {item['location']})")
+        if len(report["host_redirects"]) > 5:
+            print(f"  ... and {len(report['host_redirects']) - 5} more (same pattern)")
+    if report["broken"]:
+        print("Broken links (fix or remove these — they hurt SEO):")
+        for item in report["broken"]:
+            detail = f"HTTP {item['status']}" if item["status"] else f"error: {item['error']}"
+            print(f"  - {item['url']}  ({detail})")
+    if report["unchecked"]:
+        print("Could not be checked (unknown, not broken):")
+        for item in report["unchecked"]:
+            print(f"  - {item['url']}  ({item['error']})")
+    if report["skipped"]:
+        print(f"Note: {report['skipped']} more link(s) were skipped (over the cap) — "
+              "run the scan on one article at a time to see them all.")
+    return report
+
+
 def do_crawl_files(client):
     """Check /robots.txt and /llms.txt; print each failure and warning.
 
@@ -538,6 +578,7 @@ MENU = """
  17  Sitemap coverage check (articles linked live but missing from the sitemap)
  18  External-link scan (one article's links to other sites — find the dead ones)
  19  Stale articles check (articles not updated in over 180 days — refresh candidates)
+ 20  Redirect check (one article's internal links that redirect — Google prefers direct links)
   0  Exit
 =============================================
 """
@@ -608,8 +649,11 @@ def interactive(client):
                 do_external_links(client, slug or None)
             elif choice == "19":
                 do_stale_check(client)
+            elif choice == "20":
+                slug = input("Article slug to scan (or press Enter for the homepage): ").strip()
+                do_redirects(client, slug or None)
             else:
-                print(f"'{choice}' is not on the menu. Pick a number 0-19.")
+                print(f"'{choice}' is not on the menu. Pick a number 0-20.")
         except FileNotFoundError as exc:
             print(f"\nFile not found: {exc.filename or exc}. Check the path and try again.")
         except ZaviaError as exc:
@@ -635,6 +679,8 @@ def main(argv=None):
                         help="Scan one article's internal links for broken ones (no SLUG = scan the homepage) and exit.")
     parser.add_argument("--external-links", metavar="SLUG", nargs="?", const="",
                         help="Scan one article's external links (to other sites) for broken ones (no SLUG = scan the homepage) and exit.")
+    parser.add_argument("--redirects", metavar="SLUG", nargs="?", const="",
+                        help="Scan one article's internal links for redirects (no SLUG = scan the homepage) and exit.")
     parser.add_argument("--article", metavar="SLUG", help="With --seo: also check this one article slug in detail.")
     parser.add_argument("--articles", metavar="SLUGS", help="With --seo: check several article slugs at once, comma-separated (title, canonical, meta description, OG tags).")
     parser.add_argument("--all", action="store_true", help="With --seo: check EVERY article in the sitemap (full SEO audit).")
@@ -717,6 +763,9 @@ def main(argv=None):
             return 0 if report["ok"] else 1
         if args.external_links is not None:
             report = do_external_links(client, args.external_links or None)
+            return 0 if report["ok"] else 1
+        if args.redirects is not None:
+            report = do_redirects(client, args.redirects or None)
             return 0 if report["ok"] else 1
         if args.list:
             do_list(client)
