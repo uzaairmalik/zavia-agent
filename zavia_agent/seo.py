@@ -118,6 +118,13 @@
   facts, a new date, a better title). An article with no (or an
   unreadable) lastmod is "unknown", not stale — the sitemap may
   simply not carry a date for it.
+- check_page_speed(slug=None): time how fast the pages load — the
+  homepage plus a sample of articles spread across the sitemap (or
+  one article, when a slug is given). Each page gets its time to
+  first byte, its total load time and its size, and is called fast,
+  sluggish or slow — Google ranks fast pages higher, so a page that
+  takes seconds to answer is worth knowing about. A page that could
+  not be fetched is "unchecked", not slow.
 
 Nothing here needs a token — these are plain public-page checks.
 """
@@ -125,6 +132,7 @@ Nothing here needs a token — these are plain public-page checks.
 import html
 import json
 import re
+import time
 from datetime import date, datetime, timezone
 from urllib.parse import urljoin, urlparse
 
@@ -2663,6 +2671,231 @@ def check_stale_articles(client=None, days=STALE_DAYS_DEFAULT, today=None):
         "stale": stale,
         "fresh": fresh,
         "unknown": unknown,
+        "ok": ok,
+        "summary": "; ".join(parts) + ".",
+    }
+
+
+# ---------------------------------------------------------------- page speed
+# (Day 22): how fast the pages load. Every check so far asks whether a
+# page EXISTS and whether its tags are right — none of them asks how
+# LONG it takes to answer. Google ranks fast pages higher (and readers
+# leave slow ones), so a page that takes seconds to load is a finding
+# worth reporting, even when everything on it is correct.
+#
+# What is measured, per page (one plain GET, no client retries — a
+# page that needs three attempts is slow enough to count as slow,
+# and a retry would hide a flapping database). Redirects are
+# followed (requests' default) — the time measured is what a reader
+# actually waits for, including the site's own vercel.app ->
+# zaviamagazine.dev hop (the redirect check is the one that reports
+# redirects; this one measures speed).
+# - TTFB: time to first byte — how long until the server starts
+#   answering (headers received). A high TTFB with a small page
+#   means the server is slow to start, not that the page is big.
+# - Total time: until the whole page body is read — what a reader
+#   actually waits for.
+# - Size: the page body in KB, so a slow page can be told apart
+#   from a big one.
+#
+# Verdicts (on total time — TTFB is reported, not judged):
+# - fast: under 1.5s — fine, nothing to do.
+# - sluggish: 1.5s-3s — a warning, not a failure: the page loads,
+#   it just keeps readers waiting.
+# - slow: over 3s — the finding: Google's Core Web Vitals treat a
+#   largest-contentful-paint over ~2.5s as poor, and 3s of plain
+#   HTML time leaves almost no budget for the rest of the page.
+# - broken: a non-200 status — the page does not load at all.
+# - unchecked: the fetch failed outright (timeout, DNS, ...) —
+#   unknown, not slow (the same rule as the other checks).
+#
+# Timing is noisy — one slow result can be a cold Netlify start or
+# a slow network on this end, not a slow page. Re-run before
+# treating a slow page as a real problem; a page that is slow on
+# two runs in a row is the one to look at. The check measures the
+# HTML only, not the images, scripts and stylesheets the browser
+# then downloads — a page can be fast here and still feel slow in
+# a browser, and the other way round.
+SPEED_SLUGISH_TOTAL_MS = 1500
+SPEED_SLOW_TOTAL_MS = 3000
+SPEED_SAMPLE_ARTICLES = 12
+
+
+def _speed_verdict(total_ms, status):
+    """The verdict for one page, from its total time and HTTP status.
+
+    total_ms None (or status None) means the fetch failed outright —
+    "unchecked", not slow. A non-200 status is "broken" — the page
+    does not load at all, so its time does not matter. Otherwise the
+    total time decides: over 3000ms is "slow", over 1500ms is
+    "sluggish", the rest is "fast".
+    """
+    if status is None or total_ms is None:
+        return "unchecked"
+    if status != 200:
+        return "broken"
+    if total_ms > SPEED_SLOW_TOTAL_MS:
+        return "slow"
+    if total_ms > SPEED_SLUGISH_TOTAL_MS:
+        return "sluggish"
+    return "fast"
+
+
+def _time_page(session, url, timeout=15):
+    """Fetch one page and time it.
+
+    stream=True: the GET returns once the headers arrive, so the
+    time to first byte is measured before the body is read — then
+    the body is read (resp.content) for the total time and the size.
+    The response is closed straight away; the body is measured, not
+    kept.
+
+    Returns a dict:
+    {
+      "url": str, "status": int|None,
+      "ttfb_ms": int|None,   # time to first byte (headers received)
+      "total_ms": int|None,  # time until the whole body was read
+      "size_kb": float|None, # page body size in KB
+      "error": str|None,     # set when the fetch failed outright
+    }
+    Times are whole milliseconds (rounded). A fetch that fails
+    outright (timeout, DNS, ...) returns status None and the error,
+    so the caller can report it as "unchecked" instead of slow.
+    """
+    start = time.monotonic()
+    try:
+        resp = session.get(url, timeout=timeout, stream=True)
+        try:
+            ttfb_ms = (time.monotonic() - start) * 1000
+            body = resp.content
+            total_ms = (time.monotonic() - start) * 1000
+        finally:
+            resp.close()
+        return {
+            "url": url,
+            "status": resp.status_code,
+            "ttfb_ms": round(ttfb_ms),
+            "total_ms": round(total_ms),
+            "size_kb": round(len(body) / 1024, 1),
+            "error": None,
+        }
+    except Exception as exc:  # network error, timeout, DNS, ...
+        return {
+            "url": url,
+            "status": None,
+            "ttfb_ms": None,
+            "total_ms": None,
+            "size_kb": None,
+            "error": str(exc)[:120],
+        }
+
+
+def check_page_speed(client=None, slug=None, sample=SPEED_SAMPLE_ARTICLES, timeout=15, progress=None):
+    """Time how fast the pages load — the homepage plus a sample of articles.
+
+    slug: one article slug to time on its own, or None to time the
+    homepage plus a sample of articles from the sitemap. The sample
+    is spread evenly across the sitemap (oldest, middle, newest —
+    not just the first 12), so one slow corner of the site is not
+    missed. sample: how many articles to time (default 12 — the
+    homepage plus 12 articles keeps a run to a few seconds).
+
+    progress: optional callback called as progress(done, total)
+    after each page.
+
+    Returns a dict:
+    {
+      "pages": [{"url": str, "status": int|None,
+                 "ttfb_ms": int|None, "total_ms": int|None,
+                 "size_kb": float|None, "error": str|None,
+                 "verdict": str}, ...],   # "fast" / "sluggish" / "slow" / "broken" / "unchecked"
+      "checked": int,
+      "fast": [...],       # the fast pages (same shape as a page entry)
+      "sluggish": [...],   # the sluggish pages (1.5-3s)
+      "slow": [...],       # the slow pages (over 3s)
+      "broken": [...],     # the pages that did not return 200
+      "unchecked": [...],  # the pages that could not be timed
+      "average_ms": float|None,   # average total time of the pages that loaded
+      "slowest": dict|None,       # the slowest page that loaded (same shape as a page entry)
+      "ok": bool,   # True when no page is slow and none is broken
+      "summary": str,
+    }
+    A slow or broken page fails the check (exit 1) — a slow page
+    still loads and ranks, but Google ranks fast pages higher, so
+    it is worth fixing, not just noting. A sluggish page is a
+    warning only, and an unchecked page is unknown, not slow — a
+    timeout says the page could not be timed, not that it is slow.
+    """
+    client = client or ZaviaClient()
+    if slug:
+        urls = [f"{client.base_url}/article/{slug.strip().strip('/')}"]
+    else:
+        all_urls = client.get_sitemap_urls()
+        article_urls = [u for u in all_urls if "/article/" in urlparse(u).path]
+        picked = []
+        if article_urls:
+            if len(article_urls) <= sample:
+                picked = list(article_urls)
+            else:
+                # Evenly spread across the sitemap — index i*step,
+                # so the sample covers the oldest, the middle and
+                # the newest articles, not just the first `sample`.
+                step = len(article_urls) / sample
+                picked = [article_urls[int(i * step)] for i in range(sample)]
+        urls = [client.base_url + "/"] + picked
+    # A fake/test client has no session — then the pages cannot be
+    # timed, so no claim is made either way (every page is
+    # unchecked). A real client always has one.
+    session = getattr(client, "session", None)
+    pages = []
+    for i, url in enumerate(urls, 1):
+        if session is None:
+            entry = {"url": url, "status": None, "ttfb_ms": None, "total_ms": None,
+                     "size_kb": None, "error": "no HTTP session — could not check",
+                     "verdict": "unchecked"}
+        else:
+            entry = _time_page(session, url, timeout)
+            entry["verdict"] = _speed_verdict(entry["total_ms"], entry["status"])
+        pages.append(entry)
+        if progress:
+            progress(i, len(urls))
+    fast = [p for p in pages if p["verdict"] == "fast"]
+    sluggish = [p for p in pages if p["verdict"] == "sluggish"]
+    slow = [p for p in pages if p["verdict"] == "slow"]
+    broken = [p for p in pages if p["verdict"] == "broken"]
+    unchecked = [p for p in pages if p["verdict"] == "unchecked"]
+    timed = [p["total_ms"] for p in pages if p["total_ms"] is not None]
+    average_ms = round(sum(timed) / len(timed)) if timed else None
+    slowest = max((p for p in pages if p["total_ms"] is not None),
+                  key=lambda p: p["total_ms"], default=None)
+    ok = not slow and not broken
+    parts = [f"Checked {len(pages)} page(s)"]
+    counts = []
+    if fast:
+        counts.append(f"{len(fast)} fast")
+    if sluggish:
+        counts.append(f"{len(sluggish)} sluggish")
+    if slow:
+        counts.append(f"{len(slow)} slow")
+    if broken:
+        counts.append(f"{len(broken)} broken")
+    if unchecked:
+        counts.append(f"{len(unchecked)} could not be checked")
+    parts.append(", ".join(counts) if counts else "none timed")
+    if average_ms is not None:
+        parts.append(f"average {average_ms / 1000:.1f}s")
+    if slowest is not None:
+        parts.append(f"slowest: {slowest['url']} ({slowest['total_ms'] / 1000:.1f}s)")
+    return {
+        "pages": pages,
+        "checked": len(pages),
+        "fast": fast,
+        "sluggish": sluggish,
+        "slow": slow,
+        "broken": broken,
+        "unchecked": unchecked,
+        "average_ms": average_ms,
+        "slowest": slowest,
         "ok": ok,
         "summary": "; ".join(parts) + ".",
     }

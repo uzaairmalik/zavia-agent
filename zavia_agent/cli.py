@@ -23,6 +23,8 @@ Or run one job directly (no menu):
     python -m zavia_agent.cli --noindex-check
     python -m zavia_agent.cli --coverage-check
     python -m zavia_agent.cli --stale-check
+    python -m zavia_agent.cli --speed-check
+    python -m zavia_agent.cli --speed-check my-article-slug
     python -m zavia_agent.cli --list
     python -m zavia_agent.cli --publish examples/sample-article.md
     python -m zavia_agent.cli --update update.json
@@ -46,7 +48,7 @@ from .seo import (check_article, check_articles, check_crawl_files,
                    check_sitemap, check_sitemap_coverage,
                    check_sitemap_live, check_sitemap_noindex,
                    check_sitemap_pages, check_sitemap_seo,
-                   check_stale_articles, find_junk_articles)
+                   check_page_speed, check_stale_articles, find_junk_articles)
 
 
 # ---------------------------------------------------------------- front-matter
@@ -503,6 +505,45 @@ def do_stale_check(client, days=180):
     return report
 
 
+def do_speed_check(client, slug=None):
+    """Time how fast the pages load; print each slow one.
+
+    Returns the report dict (so --speed-check can exit non-zero
+    when a page is slow or broken — a slow page still loads, but
+    Google ranks fast pages higher, so it is worth fixing).
+    A sluggish page or one that could not be timed does not fail
+    the check — sluggish is a warning, and an untimed page is
+    unknown, not slow.
+    """
+    if slug:
+        print(f"\nPage-speed check — timing article '{slug}' (how long until it answers, and how long until the whole page is read)...")
+    else:
+        print("\nPage-speed check — timing the homepage + a sample of articles from the sitemap (Google ranks fast pages higher)...")
+    report = check_page_speed(client, slug)
+    print("\n" + report["summary"])
+    if report["slow"]:
+        print("Slow pages (over 3s — Google ranks fast pages higher; a page that is slow on two runs in a row is the one to look at):")
+        for page in report["slow"]:
+            print(f"  - {page['url']}  ({page['total_ms'] / 1000:.1f}s total, {page['ttfb_ms'] / 1000:.1f}s to first byte, {page['size_kb']} KB)")
+    if report["sluggish"]:
+        print("Sluggish pages (1.5-3s — they load, they just keep readers waiting):")
+        for page in report["sluggish"]:
+            print(f"  - {page['url']}  ({page['total_ms'] / 1000:.1f}s total, {page['ttfb_ms'] / 1000:.1f}s to first byte, {page['size_kb']} KB)")
+    if report["broken"]:
+        print("Broken pages (they do not load at all — fix these first):")
+        for page in report["broken"]:
+            print(f"  - {page['url']}  (HTTP {page['status']})")
+    if report["unchecked"]:
+        print("Could not be timed (unknown, not slow):")
+        for page in report["unchecked"]:
+            print(f"  - {page['url']}  ({page['error']})")
+    if report["slow"] or report["sluggish"]:
+        print("\nNote: timing is noisy — one slow result can be a cold start "
+              "or a slow network on this end, not a slow page. Re-run before "
+              "treating a slow page as a real problem.")
+    return report
+
+
 def do_config(client):
     print("\nConfig / status")
     print(f"  Site (base URL): {client.base_url}")
@@ -579,6 +620,7 @@ MENU = """
  18  External-link scan (one article's links to other sites — find the dead ones)
  19  Stale articles check (articles not updated in over 180 days — refresh candidates)
  20  Redirect check (one article's internal links that redirect — Google prefers direct links)
+ 21  Page-speed check (how fast the homepage + a sample of articles load — Google ranks fast pages higher)
   0  Exit
 =============================================
 """
@@ -652,8 +694,11 @@ def interactive(client):
             elif choice == "20":
                 slug = input("Article slug to scan (or press Enter for the homepage): ").strip()
                 do_redirects(client, slug or None)
+            elif choice == "21":
+                slug = input("Article slug to time (or press Enter for the homepage + a sample of articles): ").strip()
+                do_speed_check(client, slug or None)
             else:
-                print(f"'{choice}' is not on the menu. Pick a number 0-20.")
+                print(f"'{choice}' is not on the menu. Pick a number 0-21.")
         except FileNotFoundError as exc:
             print(f"\nFile not found: {exc.filename or exc}. Check the path and try again.")
         except ZaviaError as exc:
@@ -703,6 +748,9 @@ def main(argv=None):
                         help="List the articles not updated in over 180 days (refresh candidates — Google rewards fresh content) and exit.")
     parser.add_argument("--stale-days", metavar="DAYS", type=int, default=180,
                         help="With --stale-check: how many days without an update counts as stale (default 180).")
+    parser.add_argument("--speed-check", metavar="SLUG", nargs="?", const="",
+                        help="Time how fast the pages load (no SLUG = homepage + a sample of articles from the sitemap; "
+                             "a SLUG times that one article) and exit.")
     args = parser.parse_args(argv)
 
     client = ZaviaClient()
@@ -733,6 +781,9 @@ def main(argv=None):
             return 0 if report["ok"] else 1
         if args.stale_check:
             report = do_stale_check(client, days=args.stale_days)
+            return 0 if report["ok"] else 1
+        if args.speed_check is not None:
+            report = do_speed_check(client, args.speed_check or None)
             return 0 if report["ok"] else 1
         if args.seo:
             if args.all:

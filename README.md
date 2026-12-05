@@ -3,7 +3,7 @@
 A small, friendly, ready-to-use agent for the **Zavia blog**
 ([zaviamagazine.dev](https://zaviamagazine.dev)).
 
-It does sixteen useful jobs, and nothing else:
+It does seventeen useful jobs, and nothing else:
 
 1. **Health check** — is the site up? (homepage, sitemap, API)
 2. **Publish / update articles** — from a Markdown file or a JSON file
@@ -21,6 +21,7 @@ It does sixteen useful jobs, and nothing else:
 14. **External-link scan** — one article's (or the homepage's) links to *other* sites, so a source page that moved or a tool that shut down shows up before a reader clicks it: a 404/410 (or another 4xx/5xx) is broken, while a site that refuses to answer a bot (401/403/429/999 — LinkedIn's 999 included) is reported as "blocked" — could not verify, not broken — and a fetch that fails outright is "could not be checked", not broken
 15. **Stale articles check** — every article's last-updated date from the sitemap, so the articles not touched in over 180 days show up oldest first as refresh candidates (Google rewards fresh content — a 2025 guide slowly slides down the results until it gets new facts and a new date)
 16. **Redirect check** — one article's (or the homepage's) internal links that answer 301/302 instead of loading directly, with the address each one points at: the broken-link scan follows redirects silently, so a link that 301s to a renamed slug looked "OK" there — this one catches it, so the link can be updated to the final address
+17. **Page-speed check** — how fast the pages load: the homepage plus a sample of articles spread across the sitemap (or one article, when a slug is given), each timed for time-to-first-byte, total load time and size — Google ranks fast pages higher, so a page that takes over 3 seconds to answer is worth knowing about
 
 Built for Uzair (BCS student, Pakistan). Simple English, a little Roman
 Urdu where natural, and it never crashes on a bad input — it explains
@@ -79,6 +80,7 @@ python -m zavia_agent.cli
  18  External-link scan (one article's links to other sites — find the dead ones)
  19  Stale articles check (articles not updated in over 180 days — refresh candidates)
  20  Redirect check (one article's internal links that redirect — Google prefers direct links)
+ 21  Page-speed check (how fast the homepage + a sample of articles load — Google ranks fast pages higher)
   0  Exit
 =============================================
 ```
@@ -107,6 +109,8 @@ python -m zavia_agent.cli --stale-check   # articles not updated in over 180 day
 python -m zavia_agent.cli --stale-check --stale-days 90   # same check, with a 90-day threshold instead of 180
 python -m zavia_agent.cli --redirects my-article-slug   # one article's internal links that redirect — with the address each points at
 python -m zavia_agent.cli --redirects   # scan the homepage's internal links for redirects
+python -m zavia_agent.cli --speed-check   # how fast the homepage + a sample of articles load
+python -m zavia_agent.cli --speed-check my-article-slug   # time that one article
 python -m zavia_agent.cli --junk
 python -m zavia_agent.cli --list
 python -m zavia_agent.cli --publish examples/sample-article.md
@@ -501,6 +505,36 @@ python -m zavia_agent.cli --stale-check --stale-days 30
 
 Google rewards fresh content — an article untouched for months slowly slides down the search results, even if it was good when it was written. This check reads the `<lastmod>` date the sitemap carries for every article (one sitemap read, no per-article fetch — it takes seconds) and lists the articles not updated in over 180 days, oldest first, each with its last-updated date and age in days. Those are the refresh candidates: update one (menu 4 / `--update`) with new facts, a new date and a better title, and it shows as fresh here the next time you run the check. The threshold is 180 days by default (about six months — long enough that a genuinely evergreen guide is not nagged about, short enough that last year's news shows up); `--stale-days` changes it, e.g. `--stale-days 90` for a stricter sweep. An article with no `<lastmod>` in the sitemap (or one that does not parse as a date) is reported as "age unknown", not stale — the sitemap may simply not carry a date for it. Only articles are checked: the sitemap carries no `<lastmod>` for tools, games, Quran pages and the rest, so they have no date to judge by. A stale article is a warning, not a failure (exit code 1): the article loads and ranks, it just slowly slides down the results as it ages. The dashboard has the same check as a button in its SEO card.
 
+### Page-speed check (how fast the pages load)
+
+```bash
+python -m zavia_agent.cli --speed-check
+# Page-speed check — timing the homepage + a sample of articles from the sitemap...
+#
+# Checked 13 page(s); 12 fast, 1 sluggish; average 0.6s; slowest: https://zaviamagazine.dev/article/word-counter-guide (1.9s).
+# Sluggish pages (1.5-3s — they load, they just keep readers waiting):
+#   - https://zaviamagazine.dev/article/word-counter-guide  (1.9s total, 0.4s to first byte, 38.2 KB)
+
+python -m zavia_agent.cli --speed-check my-article-slug   # time that one article
+# Checked 1 page(s); 1 fast; average 0.5s; slowest: https://zaviamagazine.dev/article/my-article-slug (0.5s).
+```
+
+Every check above asks whether a page *exists* and whether its tags are right — none of them asks how *long* it takes to answer. Google ranks fast pages higher (and readers leave slow ones), so a page that takes seconds to load is a finding worth reporting, even when everything on it is correct. This one times the homepage plus a sample of 12 articles spread evenly across the sitemap (oldest, middle, newest — not just the first 12), and reports for each page:
+
+- **Time to first byte** — how long until the server starts answering (headers received). A high time-to-first-byte with a small page means the server is slow to start, not that the page is big.
+- **Total time** — until the whole page body is read, which is what a reader actually waits for.
+- **Size** — the page body in KB, so a slow page can be told apart from a big one.
+
+Verdicts, on total time:
+
+- **Fast** — under 1.5 seconds. Fine, nothing to do.
+- **Sluggish** — 1.5 to 3 seconds. A warning, not a failure: the page loads, it just keeps readers waiting.
+- **Slow** — over 3 seconds. The finding (exit code 1): Google's Core Web Vitals treat a largest-contentful-paint over ~2.5s as poor, and 3 seconds of plain HTML time leaves almost no budget for the rest of the page.
+- **Broken** — a non-200 status: the page does not load at all (exit code 1).
+- **Could not be timed** — the fetch failed outright (a timeout, a DNS error, ...). Unknown, not slow.
+
+Timing is noisy — one slow result can be a cold Netlify start or a slow network on this end, not a slow page. Re-run before treating a slow page as a real problem; a page that is slow on two runs in a row is the one to look at. The check measures the HTML only, not the images, scripts and stylesheets the browser then downloads — a page can be fast here and still feel slow in a browser, and the other way round. The dashboard has the same check as a button in its SEO card, with an optional slug box.
+
 ### Web dashboard
 
 ```bash
@@ -511,8 +545,8 @@ python -m zavia_agent.web
 Home page shows site health + article count, a form to publish an
 article, and buttons to run the SEO check, the sitemap liveness
 check, the crawl-files check, the pages check, the noindex check, the
-sitemap coverage check, the stale articles check, the redirect check
-and the external-link scan.
+sitemap coverage check, the stale articles check, the redirect check,
+the external-link scan and the page-speed check.
 
 ### Smoke test (no token needed)
 

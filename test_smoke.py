@@ -19,11 +19,12 @@ sys.path.insert(0, ".")  # so `zavia_agent` imports from this folder
 from zavia_agent.client import ZaviaClient, ZaviaError
 from zavia_agent.report import write_seo_report
 from zavia_agent.seo import (_article_word_count, _h1_count, _parse_robots,
-                             check_article, check_crawl_files,
+                             _speed_verdict, check_article, check_crawl_files,
                              check_external_links, check_page,
-                             check_redirects, check_sitemap_live,
-                             check_sitemap_noindex, check_sitemap_pages,
-                             check_sitemap_seo, find_duplicate_meta)
+                             check_page_speed, check_redirects,
+                             check_sitemap_live, check_sitemap_noindex,
+                             check_sitemap_pages, check_sitemap_seo,
+                             find_duplicate_meta)
 
 
 def main():
@@ -1512,6 +1513,141 @@ def main():
     except Exception as exc:
         ok, detail = False, f"{type(exc).__name__}: {exc}"
     results.append(("Redirect check (offline synthetic pages + fake session + live homepage run)", ok, detail))
+
+    # 22. Page-speed check (Day 22 — offline fake session, no
+    # network, plus a live run on one article). The verdicts are
+    # decided on total time: under 1.5s is fast, 1.5-3s is sluggish,
+    # over 3s is slow; a non-200 status is broken and a fetch that
+    # fails outright is unchecked (unknown, not slow). The sample is
+    # spread evenly across the sitemap, not just the first few
+    # articles — with 10 articles and a sample of 3, the 1st, 4th
+    # and 7th are picked. A single slug times just that one article.
+    # The homepage is always timed in a full run. Times are whole
+    # milliseconds and the size is the body in KB. A slow or broken
+    # page fails the check; a sluggish or unchecked one does not.
+    # The live run asserts structure only (a slow page is a finding,
+    # not a broken test — ok is not asserted).
+    try:
+        class _FakeSpeedResp:
+            def __init__(self, status, size=2048):
+                self.status_code = status
+                self.content = b"x" * size
+
+            def close(self):
+                pass
+
+        class _FakeSpeedSession:
+            def __init__(self, answers):
+                self._answers = answers
+
+            def get(self, url, timeout=None, stream=False):
+                answer = self._answers.get(url)
+                if isinstance(answer, Exception):
+                    raise answer
+                if answer is None:
+                    return _FakeSpeedResp(404, 0)
+                return _FakeSpeedResp(*answer)
+
+        class _FakeSpeedClient:
+            def __init__(self, urls, answers):
+                self.base_url = "https://zaviamagazine.dev"
+                self.session = _FakeSpeedSession(answers)
+                self._urls = urls
+
+            def get_sitemap_urls(self):
+                return list(self._urls)
+
+        base = "https://zaviamagazine.dev"
+        article_urls = [f"{base}/article/page{i}" for i in range(10)]
+        answers = {base + "/": (200, 2048),
+                   article_urls[0]: (200, 4096),
+                   article_urls[3]: (200, 1024),
+                   article_urls[6]: (404, 0)}
+        spread_client = _FakeSpeedClient(article_urls, answers)
+        seen = []
+        spread = check_page_speed(spread_client, sample=3,
+                                  progress=lambda d, t: seen.append((d, t)))
+        # A mixed run: a 200, a 404 and a fetch that fails outright,
+        # so "broken" and "unchecked" are both covered offline.
+        mixed_urls = [f"{base}/article/mixed{i}" for i in range(3)]
+        mixed_answers = {base + "/": (200, 2048),
+                         mixed_urls[0]: (200, 1024),
+                         mixed_urls[1]: (404, 0),
+                         mixed_urls[2]: ConnectionError("timed out")}
+        mixed = check_page_speed(_FakeSpeedClient(mixed_urls, mixed_answers), sample=3)
+        single = check_page_speed(spread_client, slug="page0")
+        # The verdict thresholds, decided on total time alone.
+        verdicts_ok = (
+            _speed_verdict(0, 200) == "fast"
+            and _speed_verdict(1499, 200) == "fast"
+            and _speed_verdict(1500, 200) == "fast"
+            and _speed_verdict(1501, 200) == "sluggish"
+            and _speed_verdict(3000, 200) == "sluggish"
+            and _speed_verdict(3001, 200) == "slow"
+            and _speed_verdict(100, 404) == "broken"
+            and _speed_verdict(100, 500) == "broken"
+            and _speed_verdict(None, None) == "unchecked"
+            and _speed_verdict(None, 200) == "unchecked")
+        homepage = spread["pages"][0]
+        offline_ok = (
+            verdicts_ok
+            and spread["checked"] == 4  # homepage + 3 sampled articles
+            and [p["url"] for p in spread["pages"][1:]] == [article_urls[0], article_urls[3], article_urls[6]]
+            and homepage["url"] == base + "/"
+            and homepage["verdict"] == "fast" and homepage["size_kb"] == 2.0
+            and isinstance(homepage["ttfb_ms"], int) and homepage["ttfb_ms"] >= 0
+            and isinstance(homepage["total_ms"], int) and homepage["total_ms"] >= 0
+            and homepage["total_ms"] >= homepage["ttfb_ms"]
+            and spread["pages"][1]["verdict"] == "fast" and spread["pages"][1]["size_kb"] == 4.0
+            and spread["pages"][2]["verdict"] == "fast" and spread["pages"][2]["size_kb"] == 1.0
+            and spread["pages"][3]["verdict"] == "broken" and spread["pages"][3]["status"] == 404
+            and len(spread["fast"]) == 3 and len(spread["slow"]) == 0 and len(spread["sluggish"]) == 0
+            and len(spread["broken"]) == 1 and len(spread["unchecked"]) == 0
+            and not spread["ok"]  # a broken page fails the check
+            and spread["average_ms"] is not None and spread["average_ms"] >= 0
+            and spread["slowest"] is not None and spread["slowest"]["url"] in [p["url"] for p in spread["pages"]]
+            and "Checked 4 page(s)" in spread["summary"]
+            and len(seen) == 4 and seen[-1] == (4, 4)
+            and mixed["checked"] == 4 and len(mixed["fast"]) == 2
+            and len(mixed["broken"]) == 1 and len(mixed["unchecked"]) == 1
+            and mixed["pages"][3]["verdict"] == "unchecked"
+            and "timed out" in (mixed["pages"][3]["error"] or "")
+            and not mixed["ok"]
+            and single["checked"] == 1
+            and single["pages"][0]["url"] == base + "/article/page0"
+            and single["pages"][0]["verdict"] == "fast"
+            and single["ok"])
+        detail_offline = (f"spread: checked={spread['checked']}, fast={spread['fast']}, "
+                          f"broken={spread['broken']}, ok={spread['ok']}, "
+                          f"average={spread['average_ms']}ms, "
+                          f"slowest={spread['slowest']['url'] if spread['slowest'] else None}; "
+                          f"mixed: checked={mixed['checked']}, fast={mixed['fast']}, "
+                          f"broken={mixed['broken']}, unchecked={mixed['unchecked']}, ok={mixed['ok']}; "
+                          f"single: checked={single['checked']}, ok={single['ok']}; "
+                          f"verdict thresholds: {'ok' if verdicts_ok else 'WRONG'}")
+        # Live run on one article: structure only (a slow page is a
+        # finding, not a broken test — ok is not asserted).
+        try:
+            live = check_page_speed(client, slug=first_slug)
+            live_ok = (live["checked"] == 1
+                       and live["pages"][0]["url"].endswith("/article/" + first_slug)
+                       and isinstance(live["pages"][0]["total_ms"], int)
+                       and live["pages"][0]["total_ms"] >= 0
+                       and isinstance(live["pages"][0]["ttfb_ms"], int)
+                       and live["pages"][0]["ttfb_ms"] >= 0
+                       and live["pages"][0]["verdict"] in ("fast", "sluggish", "slow", "broken", "unchecked")
+                       and isinstance(live["ok"], bool)
+                       and "Checked 1 page(s)" in live["summary"])
+            detail = detail_offline + (f"; live article: verdict={live['pages'][0]['verdict']}, "
+                                       f"total={live['pages'][0]['total_ms']}ms, "
+                                       f"ttfb={live['pages'][0]['ttfb_ms']}ms, "
+                                       f"size={live['pages'][0]['size_kb']}KB, ok={live['ok']}")
+            ok = offline_ok and live_ok
+        except ZaviaError as exc:
+            ok, detail = False, detail_offline + f"; live run failed: {exc}"
+    except Exception as exc:
+        ok, detail = False, f"{type(exc).__name__}: {exc}"
+    results.append(("Page-speed check (offline fake session + verdict thresholds + live article run)", ok, detail))
 
     print("Zavia agent — smoke test (no token needed)")
     print("-" * 55)
