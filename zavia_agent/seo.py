@@ -51,6 +51,14 @@
   side contains the other, so a title that adds a year or a guide
   word to the H1 is fine. Only a title and an H1 that share nothing
   in common are a mismatch. That is a warning, not a failure.
+  And it checks the heading structure inside the article body:
+  a long article with no <h2> subheadings is a wall of text that
+  readers (and Google) cannot scan, and heading levels that skip
+  (H1 straight to H3, H2 straight to H4) read like a missing
+  section. Both are warnings, not failures — only the headings
+  inside the <article> tag count (the page chrome holds headings
+  of its own), and a short article is not nagged about subheadings
+  (it is already warned about as thin content).
 - check_articles(slugs): same checks for several slugs at once.
 - check_sitemap_seo(): same checks for EVERY article in the sitemap
   (a weekly sweep — no slug list to type).
@@ -269,6 +277,51 @@ def _article_word_count(html_text):
 def _h1_count(html_text):
     """How many <h1> headings the page has (a page should have exactly one)."""
     return len(H1_RE.findall(html_text or ""))
+
+
+# Heading structure (Day 23): every <h1>-<h6> tag in the article
+# body, in the order it appears. Only the headings inside the
+# <article> tag count — the page chrome (nav, footer, "related
+# articles") holds headings of its own, and they are not the
+# article's structure.
+HEADING_RE = re.compile(r'<h([1-6])\b[^>]*>', re.IGNORECASE)
+
+
+def _heading_levels(html_text):
+    """Heading levels (1-6) in the article body, in order — or None.
+
+    Returns None when the page has no <article> tag — then no claim
+    is made rather than a wrong one (same rule as the word count).
+    """
+    match = ARTICLE_RE.search(html_text or "")
+    if not match:
+        return None
+    return [int(level) for level in HEADING_RE.findall(match.group(1))]
+
+
+def _heading_skips(levels):
+    """Skipped heading levels, e.g. ["H1 → H3", "H2 → H4"].
+
+    A heading that jumps UP by more than one level skips a level
+    (H1 straight to H3, H2 straight to H4) — poor structure:
+    Google and screen readers follow headings in order, so a
+    skipped level reads like a missing section. Starting at any
+    level is fine (an article whose first heading is an H2 has not
+    skipped anything), and going DOWN a level (H3 back to H2) is
+    fine too — only an upward jump of more than one counts. Each
+    skip is listed once, in the order it first appears.
+    """
+    skips = []
+    seen = set()
+    previous = None
+    for level in levels or []:
+        if previous is not None and level > previous + 1:
+            skip = f"H{previous} → H{level}"
+            if skip not in seen:
+                seen.add(skip)
+                skips.append(skip)
+        previous = level
+    return skips
 
 
 # Title vs H1 (Day 17): the first <h1> on the page, as text.
@@ -717,6 +770,20 @@ def check_article(client, slug):
       are a mismatch. When there is no H1, no claim is made (the
       missing H1 is already warned about above).
 
+    Heading structure warnings (Day 23) — also warnings, not
+    failures:
+    - No <h2> subheadings in a long article (300+ words in the
+      body): a wall of text with no sections is hard to scan, for
+      readers and for Google. A short article is not nagged about
+      this — it is already warned about as thin content.
+    - Heading levels that skip (H1 straight to H3, H2 straight to
+      H4): Google and screen readers follow headings in order, so
+      a skipped level reads like a missing section. Only the
+      headings inside the <article> tag are read — the page chrome
+      holds headings of its own. When the page has no <article>
+      tag, no heading-structure claim is made (same rule as the
+      word count).
+
     Returns a dict:
     {
       "slug": str, "url": str, "status": int|None,
@@ -724,6 +791,9 @@ def check_article(client, slug):
       "title_length": int,   # chars, after unescaping entities (0 when no title)
       "h1_text": str,   # text of the first <h1> ("" when there is none)
       "title_matches_h1": bool,   # the title says the same thing as the first <h1>
+      "h2_count": int|None,   # <h2> subheadings in the <article> body (None when no <article> tag)
+      "heading_levels": [int, ...]|None,   # heading levels in the article body, in order (None when no <article> tag)
+      "heading_skips": [str, ...],   # skipped levels, e.g. ["H1 → H3"] (empty when none)
       "image_count": int|None,   # <img> tags in the <article> body (None when no <article> tag)
       "images_missing_alt": int|None,   # of those, how many have no (or empty) alt text
       "image_broken": [{"url": str, "status": int}, ...],   # body pictures that do not load
@@ -844,6 +914,11 @@ def check_article(client, slug):
     h1_text = _first_h1_text(html_text)
     title_matches_h1 = _title_matches_h1(info.get("title") or "", h1_text)
     word_count = _article_word_count(html_text)
+    # Heading structure (Day 23): the heading levels inside the
+    # article body, in order, and any level that is skipped.
+    heading_levels = _heading_levels(html_text)
+    h2_count = heading_levels.count(2) if heading_levels is not None else None
+    heading_skips = _heading_skips(heading_levels)
     schema = _structured_data(html_text)
     # Noindex (Day 16): a robots/googlebot meta tag saying noindex.
     noindex_found, noindex_source = _robots_meta_noindex(html_text)
@@ -949,6 +1024,17 @@ def check_article(client, slug):
             warnings.append(f"title and H1 say different things (title: \"{shown_title}\"; H1: \"{shown_h1}\") — Google uses both to understand what the page is about; make them match")
         if word_count is not None and word_count < THIN_CONTENT_WORDS:
             warnings.append(f"thin content — only {word_count} words in the article body (aim for 300+)")
+        # Heading structure (Day 23): subheadings + skipped levels.
+        # Only when the article body was found (heading_levels is
+        # None without an <article> tag — then no claim is made).
+        # A short article is not nagged about subheadings: it is
+        # already warned about as thin content above.
+        if heading_levels is not None:
+            if h2_count == 0 and word_count is not None and word_count >= THIN_CONTENT_WORDS:
+                warnings.append("no <h2> subheadings — a long article with no subheadings is a wall of text; break it up with H2 sections so readers (and Google) can scan it")
+            if heading_skips:
+                shown = ", ".join(heading_skips)
+                warnings.append(f"heading levels skip ({shown}) — use headings in order (H1, then H2, then H3) so Google and screen readers can follow the structure")
         # Structured data (Day 11): JSON-LD with an Article node.
         if not schema["jsonld_found"]:
             warnings.append("no structured data (JSON-LD) — Google cannot show rich results for this article")
@@ -995,6 +1081,9 @@ def check_article(client, slug):
         "title_length": title_length,
         "h1_text": h1_text,
         "title_matches_h1": title_matches_h1,
+        "h2_count": h2_count,
+        "heading_levels": heading_levels,
+        "heading_skips": heading_skips,
         "image_count": image_count,
         "images_missing_alt": images_missing_alt,
         "image_broken": image_broken,
@@ -1100,6 +1189,7 @@ def _failed_result(slug, exc):
         "slug": slug, "url": "", "status": None, "title": "",
         "title_found": False, "title_length": 0,
         "h1_text": "", "title_matches_h1": True,
+        "h2_count": None, "heading_levels": None, "heading_skips": [],
         "image_count": None, "images_missing_alt": None,
         "image_broken": [], "image_unchecked": [],
         "images_checked": 0, "images_skipped": 0,
@@ -1194,7 +1284,7 @@ def check_sitemap_seo(client=None, limit=150, progress=None):
 
     Same per-article checks as check_articles (title, canonical, meta
     description, OG tags, preview image, H1 count, article word count,
-    structured data, title-vs-H1), but the slugs come from the sitemap itself — no list to type.
+    structured data, title-vs-H1, heading structure), but the slugs come from the sitemap itself — no list to type.
     A weekly sweep: it catches the articles Uzair forgot to check one by one.
     catches the articles Uzair forgot to check one by one.
 

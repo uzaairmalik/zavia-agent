@@ -18,7 +18,8 @@ sys.path.insert(0, ".")  # so `zavia_agent` imports from this folder
 
 from zavia_agent.client import ZaviaClient, ZaviaError
 from zavia_agent.report import write_seo_report
-from zavia_agent.seo import (_article_word_count, _h1_count, _parse_robots,
+from zavia_agent.seo import (_article_word_count, _h1_count, _heading_levels,
+                             _heading_skips, _parse_robots,
                              _speed_verdict, check_article, check_crawl_files,
                              check_external_links, check_page,
                              check_page_speed, check_redirects,
@@ -96,12 +97,13 @@ def main():
     # content fields (H1 count + word count, added Day 8), the
     # preview-image fields (og:image + alt + twitter:card, added
     # Day 10), the structured-data fields (JSON-LD + Article
-    # schema, added Day 11) and the title-length + image alt-text
-    # fields (added Day 12). Presence + types only — the exact
-    # H1/word values are live content and change (a real article can
-    # legitimately have 2 H1s or a long description; the precise
-    # logic is covered by the offline synthetic tests 8, 9, 11, 12,
-    # 14 and 17).
+    # schema, added Day 11), the title-length + image alt-text
+    # fields (added Day 12) and the heading-structure fields (H2
+    # count + heading levels + skipped levels, added Day 23).
+    # Presence + types only — the exact H1/word values are live
+    # content and change (a real article can legitimately have 2 H1s
+    # or a long description; the precise logic is covered by the
+    # offline synthetic tests 8, 9, 11, 12, 14, 17 and 23).
     try:
         if not first_slug:
             raise ZaviaError("No article slug from the sitemap to check.")
@@ -127,7 +129,12 @@ def main():
               and isinstance(one.get("images_checked"), int)
               and isinstance(one.get("images_skipped"), int)
               and isinstance(one.get("h1_text"), str)
-              and isinstance(one.get("title_matches_h1"), bool))
+              and isinstance(one.get("title_matches_h1"), bool)
+              and (one.get("h2_count") is None
+                   or isinstance(one.get("h2_count"), int))
+              and (one.get("heading_levels") is None
+                   or isinstance(one.get("heading_levels"), list))
+              and isinstance(one.get("heading_skips"), list))
         detail = (f"{one['slug']}: canonical_matches={one['canonical_matches']}, "
                   f"description {one['description_length']} chars, "
                   f"title {one['title_length']} chars, "
@@ -142,10 +149,11 @@ def main():
                   f"article_schema={one['article_schema_type']}, "
                   f"h1_text={one['h1_text'][:40]!r}, "
                   f"title_matches_h1={one['title_matches_h1']}, "
+                  f"h2_count={one['h2_count']}, heading_skips={one['heading_skips']}, "
                   f"{len(one['warnings'])} warning(s)")
     except ZaviaError as exc:
         ok, detail = False, str(exc)
-    results.append(("Single-article check reports canonical + description length + H1/word count + preview image + structured data + title length + image alt text + broken images + title vs H1", ok, detail))
+    results.append(("Single-article check reports canonical + description length + H1/word count + preview image + structured data + title length + image alt text + broken images + title vs H1 + heading structure", ok, detail))
 
     # 6. Every module imports (the Day 6 refactor broke cli.py + web.py
     # silently by gutting report.py, and had also deleted this guard —
@@ -210,7 +218,7 @@ def main():
                      '"headline":"Fake Article","datePublished":"2026-11-25T00:00:00Z",'
                      '"author":{"@type":"Person","name":"Uzair Malik"},'
                      '"image":"https://example.com/fake.jpg"}</script></head>'
-                     "<body><h1>Fake Article</h1><article><p>" + long_body + "</p></article></body></html>")
+                     "<body><h1>Fake Article</h1><article><h2>A Section</h2><p>" + long_body + "</p></article></body></html>")
         short_body = "word " * 40
         short_page = ("<html><head><title>Fake Article</title>"
                       '<link rel="canonical" href="https://zaviamagazine.dev/article/fake">'
@@ -223,7 +231,7 @@ def main():
         good = check_article(_FakeClient(long_page), "fake")
         thin = check_article(_FakeClient(short_page), "fake")
         no_tag = check_article(_FakeClient(no_article_page), "fake")
-        ok = (good["h1_count"] == 1 and good["word_count"] == 350 and not good["warnings"]
+        ok = (good["h1_count"] == 1 and good["word_count"] == 352 and not good["warnings"]
               and thin["h1_count"] == 2 and thin["word_count"] == 40
               and any("thin content" in w for w in thin["warnings"])
               and any("2 <h1>" in w for w in thin["warnings"])
@@ -288,7 +296,7 @@ def main():
                      '"headline":"Fake Article","datePublished":"2026-11-25T00:00:00Z",'
                      '"author":{"@type":"Person","name":"Uzair Malik"},'
                      '"image":"https://example.com/fake.jpg"}</script>')
-            return head + "</head><body><h1>Fake Article</h1><article><p>" + "word " * 350 + "</p></article></body></html>"
+            return head + "</head><body><h1>Fake Article</h1><article><h2>A Section</h2><p>" + "word " * 350 + "</p></article></body></html>"
 
         good_img = "https://example.com/good.jpg"
         bad_img = "https://example.com/broken.jpg"
@@ -396,7 +404,7 @@ def main():
                     '<meta name="twitter:card" content="summary_large_image">')
             if jsonld is not None:
                 head += '<script type="application/ld+json">' + jsonld + "</script>"
-            return head + "</head><body><h1>Fake Article</h1><article><p>" + "word " * 350 + "</p></article></body></html>"
+            return head + "</head><body><h1>Fake Article</h1><article><h2>A Section</h2><p>" + "word " * 350 + "</p></article></body></html>"
 
         good_jsonld = ('{"@context":"https://schema.org","@type":"BlogPosting",'
                        '"headline":"Fake Article","datePublished":"2026-11-25T00:00:00Z",'
@@ -462,7 +470,7 @@ def main():
                     '"headline":"Fake Article","datePublished":"2026-11-25T00:00:00Z",'
                     '"author":{"@type":"Person","name":"Uzair Malik"},'
                     '"image":"https://example.com/fake.jpg"}</script></head>')
-            body = ("<body><h1>" + title + "</h1><article><p>" + "word " * 350 + "</p>"
+            body = ("<body><h1>" + title + "</h1><article><h2>A Section</h2><p>" + "word " * 350 + "</p>"
                     + images + "</article></body></html>")
             return head + body
 
@@ -642,7 +650,7 @@ def main():
                     '"headline":"Fake Article","datePublished":"2026-11-25T00:00:00Z",'
                     '"author":{"@type":"Person","name":"Uzair Malik"},'
                     '"image":"https://example.com/og.jpg"}</script></head>')
-            body = ("<body><h1>Fake Article</h1><article><p>" + "word " * 350 + "</p>"
+            body = ("<body><h1>Fake Article</h1><article><h2>A Section</h2><p>" + "word " * 350 + "</p>"
                     + images + "</article></body></html>")
             return head + body
 
@@ -866,7 +874,7 @@ def main():
                     '"image":"https://example.com/fake.jpg"}</script>')
             if robots_meta:
                 head += robots_meta
-            return head + "</head><body><h1>Fake Article</h1><article><p>" + "word " * 350 + "</p></article></body></html>"
+            return head + "</head><body><h1>Fake Article</h1><article><h2>A Section</h2><p>" + "word " * 350 + "</p></article></body></html>"
 
         robots_noindex = check_article(
             _FakeNoindexArticleClient(_noindex_page('<meta name="robots" content="noindex, follow">')), "fake")
@@ -983,7 +991,7 @@ def main():
             body = "<body>"
             if h1 is not None:
                 body += "<h1>" + h1 + "</h1>"
-            return head + body + "<article><p>" + "word " * 350 + "</p></article></body></html>"
+            return head + body + "<article><h2>A Section</h2><p>" + "word " * 350 + "</p></article></body></html>"
 
         # Title carries the site suffix, H1 does not — same thing.
         matching = check_article(_FakeH1Client(
@@ -1648,6 +1656,94 @@ def main():
     except Exception as exc:
         ok, detail = False, f"{type(exc).__name__}: {exc}"
     results.append(("Page-speed check (offline fake session + verdict thresholds + live article run)", ok, detail))
+
+    # 23. Heading-structure checks (Day 23 — offline synthetic
+    # pages, no network). A long article whose headings run H2, H3,
+    # H2 in order warns about nothing; a long article with no H2 at
+    # all warns that it has no subheadings; a long article that
+    # jumps H2 straight to H4 warns that its heading levels skip
+    # (and lists the skip); a SHORT article with no H2 does NOT get
+    # the subheadings warning (it is already warned about as thin
+    # content); a page with no <article> tag makes no
+    # heading-structure claim at all (levels None, H2 count None,
+    # no heading warnings). The helpers themselves: a jump up of
+    # more than one level is a skip, starting at any level is fine,
+    # and going back down a level is fine.
+    try:
+        class _FakeHeadClient:
+            def __init__(self, html_text):
+                self._html = html_text
+
+            def get_article(self, slug):
+                return {"slug": slug, "url": "https://zaviamagazine.dev/article/" + slug,
+                        "status": 200, "title": "Fake Article About Learning Python Fast", "html": self._html}
+
+        def _head_page(headings, words=350):
+            head = ("<html><head><title>Fake Article About Learning Python Fast</title>"
+                    '<link rel="canonical" href="https://zaviamagazine.dev/article/fake">'
+                    '<meta name="description" content="A fine description that is long enough to pass the fifty character minimum.">'
+                    '<meta property="og:title" content="Fake Article">'
+                    '<meta property="og:description" content="A fine description.">'
+                    '<meta property="og:image" content="https://example.com/fake.jpg">'
+                    '<meta property="og:image:alt" content="A fake picture.">'
+                    '<meta name="twitter:card" content="summary_large_image">'
+                    '<script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting",'
+                    '"headline":"Fake Article","datePublished":"2026-11-25T00:00:00Z",'
+                    '"author":{"@type":"Person","name":"Uzair Malik"},'
+                    '"image":"https://example.com/fake.jpg"}</script></head>')
+            body = ("<body><h1>Fake Article About Learning Python Fast</h1><article>"
+                    + headings + "<p>" + "word " * words + "</p></article></body></html>")
+            return head + body
+
+        good = check_article(_FakeHeadClient(
+            _head_page("<h2>First Section</h2><h3>A Detail</h3><h2>Second Section</h2>")), "fake")
+        no_h2 = check_article(_FakeHeadClient(_head_page("")), "fake")
+        skip = check_article(_FakeHeadClient(
+            _head_page("<h2>Section</h2><h4>Detail</h4>")), "fake")
+        short = check_article(_FakeHeadClient(_head_page("", words=40)), "fake")
+        no_tag_page = ("<html><head><title>Fake Article About Learning Python Fast</title>"
+                       '<link rel="canonical" href="https://zaviamagazine.dev/article/fake">'
+                       '<meta name="description" content="A fine description that is long enough to pass the fifty character minimum.">'
+                       '<meta property="og:title" content="Fake Article">'
+                       '<meta property="og:description" content="A fine description.">'
+                       '<meta property="og:image" content="https://example.com/fake.jpg">'
+                       '<meta property="og:image:alt" content="A fake picture.">'
+                       '<meta name="twitter:card" content="summary_large_image">'
+                       '<script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting",'
+                       '"headline":"Fake Article","datePublished":"2026-11-25T00:00:00Z",'
+                       '"author":{"@type":"Person","name":"Uzair Malik"},'
+                       '"image":"https://example.com/fake.jpg"}</script></head>'
+                       "<body><h1>Fake Article About Learning Python Fast</h1>"
+                       "<h2>Outside the article</h2><p>no article tag here</p></body></html>")
+        no_tag = check_article(_FakeHeadClient(no_tag_page), "fake")
+        ok = (good["heading_levels"] == [2, 3, 2] and good["h2_count"] == 2
+              and good["heading_skips"] == [] and not good["warnings"]
+              and no_h2["heading_levels"] == [] and no_h2["h2_count"] == 0
+              and no_h2["heading_skips"] == []
+              and any("no <h2> subheadings" in w for w in no_h2["warnings"])
+              and skip["heading_levels"] == [2, 4] and skip["h2_count"] == 1
+              and skip["heading_skips"] == ["H2 → H4"]
+              and any("heading levels skip (H2 → H4)" in w for w in skip["warnings"])
+              and short["word_count"] == 40 and short["h2_count"] == 0
+              and not any("no <h2> subheadings" in w for w in short["warnings"])
+              and any("thin content" in w for w in short["warnings"])
+              and no_tag["heading_levels"] is None and no_tag["h2_count"] is None
+              and no_tag["heading_skips"] == []
+              and not any("<h2>" in w or "heading levels" in w for w in no_tag["warnings"])
+              and _heading_skips([1, 3, 2, 4]) == ["H1 → H3", "H2 → H4"]
+              and _heading_skips([3, 2]) == []
+              and _heading_skips([2, 3, 2]) == []
+              and _heading_skips([2, 2, 3, 3]) == []
+              and _heading_levels("<article><h2>A</h2><h4>B</h4></article>") == [2, 4]
+              and _heading_levels("<p>no article tag</p>") is None)
+        detail = (f"good: levels={good['heading_levels']}, h2={good['h2_count']}, warnings={len(good['warnings'])}; "
+                  f"no H2: h2={no_h2['h2_count']}, warnings={len(no_h2['warnings'])}; "
+                  f"skip: levels={skip['heading_levels']}, skips={skip['heading_skips']}; "
+                  f"short: words={short['word_count']}, h2={short['h2_count']}; "
+                  f"no <article>: levels={no_tag['heading_levels']}, h2={no_tag['h2_count']}")
+    except Exception as exc:
+        ok, detail = False, f"{type(exc).__name__}: {exc}"
+    results.append(("Heading-structure checks (offline synthetic pages)", ok, detail))
 
     print("Zavia agent — smoke test (no token needed)")
     print("-" * 55)

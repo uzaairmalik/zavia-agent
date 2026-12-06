@@ -10,7 +10,7 @@ Mon/Wed/Fri; this module is Zavia's version of it:
   reachability + URL count, duplicate slugs, a sample of URLs for
   broken links, per-article title/canonical/meta-description/OG/
   preview-image/H1/word-count/structured-data/title-length/
-  image-alt-text/broken-image/noindex/title-vs-H1 checks, per-page title/meta-
+  image-alt-text/broken-image/noindex/title-vs-H1/heading-structure checks, per-page title/meta-
   description/H1/canonical/noindex/title-vs-H1 checks for every NON-article URL in the
   sitemap, plus the junk-article finder) and returns one
   structured result.
@@ -70,6 +70,7 @@ LOWER_IS_BETTER = (
     "broken_image_issues",
     "noindex_issues",
     "title_h1_issues",
+    "heading_issues",
     "page_issues",
     "pages_failed",
     "pages_warned",
@@ -113,6 +114,7 @@ def run_audit(client=None, link_sample=10):
                  duplicate_descriptions, junk_articles, og_image_issues,
                  structured_data_issues, title_issues, image_alt_issues,
                  broken_image_issues, noindex_issues, title_h1_issues,
+                 heading_issues,
                  total_issues, fail_issues, warn_issues},
       "issues": [issue dict, ...],   # fails first, then warnings
       "checks": {"sitemap": str, "articles": str, "pages": str, "junk": str},
@@ -321,6 +323,26 @@ def run_audit(client=None, link_sample=10):
                 f"article:{slug}:title-h1-mismatch", "warn", "title-h1-mismatch", slug,
                 f"Article '{slug}' has a title and an H1 that say different things (title: \"{title_shown}\"; H1: \"{h1_shown}\") — Google uses both to understand what the page is about; make them match.",
             ))
+        # Heading structure (Day 23): no <h2> subheadings in a long
+        # article, or heading levels that skip (H1 -> H3, H2 -> H4).
+        # A warning, not a failure: the article loads, it is just
+        # harder to scan. One issue per article, so fixing the
+        # headings shows as "improved" next run. Only when the
+        # article body was found — a page with no <article> tag
+        # makes no heading-structure claim (h2_count is None).
+        heading_problems = []
+        if (result.get("h2_count") == 0
+                and (result.get("word_count") or 0) >= THIN_CONTENT_WORDS):
+            heading_problems.append("no <h2> subheadings — a long article with no subheadings is a wall of text; break it up with H2 sections so readers (and Google) can scan it")
+        skips = result.get("heading_skips") or []
+        if skips:
+            heading_problems.append(
+                f"heading levels skip ({', '.join(skips)}) — use headings in order (H1, then H2, then H3) so Google and screen readers can follow the structure")
+        if heading_problems:
+            issues.append(_issue(
+                f"article:{slug}:heading-structure", "warn", "heading-structure", slug,
+                f"Article '{slug}' has a heading-structure problem: " + "; ".join(heading_problems) + ".",
+            ))
     # Non-article pages (Day 15): tools, games, guides, Quran pages
     # and the homepage — the pages the article checks never see. A
     # 404, a missing title or a missing canonical is a FAIL (the page
@@ -509,6 +531,10 @@ def run_audit(client=None, link_sample=10):
                 1 for i in issues
                 if i["kind"] in ("title-h1-mismatch", "page-title-h1-mismatch")
             ),
+            "heading_issues": sum(
+                1 for i in issues
+                if i["kind"] == "heading-structure"
+            ),
             "page_issues": sum(
                 1 for i in issues
                 if i["kind"].startswith("page-")
@@ -657,6 +683,7 @@ def _count_rows(audit):
         ("Articles with pictures that do not load (broken image in the body)", counts["broken_image_issues"]),
         ("Pages in the sitemap that tell Google not to index them (noindex in a robots meta tag) — Google drops them from search results", counts["noindex_issues"]),
         ("Pages whose <title> and first <h1> say different things (Google uses both to understand what the page is about)", counts["title_h1_issues"]),
+        ("Articles with a heading-structure problem (no <h2> subheadings in a long article, or heading levels that skip — H1 straight to H3)", counts["heading_issues"]),
         ("Non-article pages checked (title, meta description, H1 count, canonical)", counts["pages_checked"]),
         ("Non-article pages failed (404 / no title / no canonical)", counts["pages_failed"]),
         ("Non-article pages with warnings (missing or odd-length description, wrong H1 count, canonical pointing elsewhere)", counts["pages_warned"]),
