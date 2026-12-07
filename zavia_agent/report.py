@@ -10,7 +10,8 @@ Mon/Wed/Fri; this module is Zavia's version of it:
   reachability + URL count, duplicate slugs, a sample of URLs for
   broken links, per-article title/canonical/meta-description/OG/
   preview-image/H1/word-count/structured-data/title-length/
-  image-alt-text/broken-image/noindex/title-vs-H1/heading-structure checks, per-page title/meta-
+  image-alt-text/broken-image/noindex/title-vs-H1/heading-structure/
+  internal-links checks, per-page title/meta-
   description/H1/canonical/noindex/title-vs-H1 checks for every NON-article URL in the
   sitemap, plus the junk-article finder) and returns one
   structured result.
@@ -71,6 +72,7 @@ LOWER_IS_BETTER = (
     "noindex_issues",
     "title_h1_issues",
     "heading_issues",
+    "internal_link_issues",
     "page_issues",
     "pages_failed",
     "pages_warned",
@@ -114,7 +116,7 @@ def run_audit(client=None, link_sample=10):
                  duplicate_descriptions, junk_articles, og_image_issues,
                  structured_data_issues, title_issues, image_alt_issues,
                  broken_image_issues, noindex_issues, title_h1_issues,
-                 heading_issues,
+                 heading_issues, internal_link_issues,
                  total_issues, fail_issues, warn_issues},
       "issues": [issue dict, ...],   # fails first, then warnings
       "checks": {"sitemap": str, "articles": str, "pages": str, "junk": str},
@@ -343,6 +345,19 @@ def run_audit(client=None, link_sample=10):
                 f"article:{slug}:heading-structure", "warn", "heading-structure", slug,
                 f"Article '{slug}' has a heading-structure problem: " + "; ".join(heading_problems) + ".",
             ))
+        # Internal links (Day 24): the article links to no other
+        # Zavia article in its body — a dead end for readers (and
+        # Google). A warning, not a failure: the article loads, it
+        # just gives readers nowhere to go next on the site. One
+        # issue per article, so adding a link shows as "improved"
+        # next run. Only when the article body was found — a page
+        # with no <article> tag makes no internal-link claim
+        # (internal_link_count is None).
+        if result.get("internal_link_count") == 0:
+            issues.append(_issue(
+                f"article:{slug}:no-internal-links", "warn", "no-internal-links", slug,
+                f"Article '{slug}' links to no other Zavia article in its body — add a link to a related article so readers (and Google) can find more of the site.",
+            ))
     # Non-article pages (Day 15): tools, games, guides, Quran pages
     # and the homepage — the pages the article checks never see. A
     # 404, a missing title or a missing canonical is a FAIL (the page
@@ -535,6 +550,10 @@ def run_audit(client=None, link_sample=10):
                 1 for i in issues
                 if i["kind"] == "heading-structure"
             ),
+            "internal_link_issues": sum(
+                1 for i in issues
+                if i["kind"] == "no-internal-links"
+            ),
             "page_issues": sum(
                 1 for i in issues
                 if i["kind"].startswith("page-")
@@ -684,6 +703,7 @@ def _count_rows(audit):
         ("Pages in the sitemap that tell Google not to index them (noindex in a robots meta tag) — Google drops them from search results", counts["noindex_issues"]),
         ("Pages whose <title> and first <h1> say different things (Google uses both to understand what the page is about)", counts["title_h1_issues"]),
         ("Articles with a heading-structure problem (no <h2> subheadings in a long article, or heading levels that skip — H1 straight to H3)", counts["heading_issues"]),
+        ("Articles that link to no other Zavia article in the body (a dead end — readers and Google get no path onward; add a link to a related article)", counts["internal_link_issues"]),
         ("Non-article pages checked (title, meta description, H1 count, canonical)", counts["pages_checked"]),
         ("Non-article pages failed (404 / no title / no canonical)", counts["pages_failed"]),
         ("Non-article pages with warnings (missing or odd-length description, wrong H1 count, canonical pointing elsewhere)", counts["pages_warned"]),

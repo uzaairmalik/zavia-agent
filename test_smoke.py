@@ -19,7 +19,8 @@ sys.path.insert(0, ".")  # so `zavia_agent` imports from this folder
 from zavia_agent.client import ZaviaClient, ZaviaError
 from zavia_agent.report import write_seo_report
 from zavia_agent.seo import (_article_word_count, _h1_count, _heading_levels,
-                             _heading_skips, _parse_robots,
+                             _heading_skips, _internal_article_links,
+                             _parse_robots,
                              _speed_verdict, check_article, check_crawl_files,
                              check_external_links, check_page,
                              check_page_speed, check_redirects,
@@ -98,8 +99,10 @@ def main():
     # preview-image fields (og:image + alt + twitter:card, added
     # Day 10), the structured-data fields (JSON-LD + Article
     # schema, added Day 11), the title-length + image alt-text
-    # fields (added Day 12) and the heading-structure fields (H2
-    # count + heading levels + skipped levels, added Day 23).
+    # fields (added Day 12), the heading-structure fields (H2
+    # count + heading levels + skipped levels, added Day 23) and
+    # the internal-links fields (other Zavia articles linked from
+    # the body, added Day 24).
     # Presence + types only — the exact H1/word values are live
     # content and change (a real article can legitimately have 2 H1s
     # or a long description; the precise logic is covered by the
@@ -134,7 +137,11 @@ def main():
                    or isinstance(one.get("h2_count"), int))
               and (one.get("heading_levels") is None
                    or isinstance(one.get("heading_levels"), list))
-              and isinstance(one.get("heading_skips"), list))
+              and isinstance(one.get("heading_skips"), list)
+              and (one.get("internal_links") is None
+                   or isinstance(one.get("internal_links"), list))
+              and (one.get("internal_link_count") is None
+                   or isinstance(one.get("internal_link_count"), int)))
         detail = (f"{one['slug']}: canonical_matches={one['canonical_matches']}, "
                   f"description {one['description_length']} chars, "
                   f"title {one['title_length']} chars, "
@@ -150,10 +157,11 @@ def main():
                   f"h1_text={one['h1_text'][:40]!r}, "
                   f"title_matches_h1={one['title_matches_h1']}, "
                   f"h2_count={one['h2_count']}, heading_skips={one['heading_skips']}, "
+                  f"internal_links={one['internal_link_count']}, "
                   f"{len(one['warnings'])} warning(s)")
     except ZaviaError as exc:
         ok, detail = False, str(exc)
-    results.append(("Single-article check reports canonical + description length + H1/word count + preview image + structured data + title length + image alt text + broken images + title vs H1 + heading structure", ok, detail))
+    results.append(("Single-article check reports canonical + description length + H1/word count + preview image + structured data + title length + image alt text + broken images + title vs H1 + heading structure + internal links", ok, detail))
 
     # 6. Every module imports (the Day 6 refactor broke cli.py + web.py
     # silently by gutting report.py, and had also deleted this guard —
@@ -205,7 +213,7 @@ def main():
                 return {"slug": slug, "url": "https://zaviamagazine.dev/article/" + slug,
                         "status": 200, "title": "Fake Article About Learning Python Fast", "html": self._html}
 
-        long_body = "word " * 350
+        long_body = '<a href="/article/related-one">word</a> ' + "word " * 349
         long_page = ("<html><head><title>Fake Article</title>"
                      '<link rel="canonical" href="https://zaviamagazine.dev/article/fake">'
                      '<meta name="description" content="A fine description that is long enough to pass the fifty character minimum.">'
@@ -296,7 +304,7 @@ def main():
                      '"headline":"Fake Article","datePublished":"2026-11-25T00:00:00Z",'
                      '"author":{"@type":"Person","name":"Uzair Malik"},'
                      '"image":"https://example.com/fake.jpg"}</script>')
-            return head + "</head><body><h1>Fake Article</h1><article><h2>A Section</h2><p>" + "word " * 350 + "</p></article></body></html>"
+            return head + "</head><body><h1>Fake Article</h1><article><h2>A Section</h2><p><a href=\"/article/related-one\">word</a> " + "word " * 349 + "</p></article></body></html>"
 
         good_img = "https://example.com/good.jpg"
         bad_img = "https://example.com/broken.jpg"
@@ -404,7 +412,7 @@ def main():
                     '<meta name="twitter:card" content="summary_large_image">')
             if jsonld is not None:
                 head += '<script type="application/ld+json">' + jsonld + "</script>"
-            return head + "</head><body><h1>Fake Article</h1><article><h2>A Section</h2><p>" + "word " * 350 + "</p></article></body></html>"
+            return head + "</head><body><h1>Fake Article</h1><article><h2>A Section</h2><p><a href=\"/article/related-one\">word</a> " + "word " * 349 + "</p></article></body></html>"
 
         good_jsonld = ('{"@context":"https://schema.org","@type":"BlogPosting",'
                        '"headline":"Fake Article","datePublished":"2026-11-25T00:00:00Z",'
@@ -470,7 +478,7 @@ def main():
                     '"headline":"Fake Article","datePublished":"2026-11-25T00:00:00Z",'
                     '"author":{"@type":"Person","name":"Uzair Malik"},'
                     '"image":"https://example.com/fake.jpg"}</script></head>')
-            body = ("<body><h1>" + title + "</h1><article><h2>A Section</h2><p>" + "word " * 350 + "</p>"
+            body = ("<body><h1>" + title + "</h1><article><h2>A Section</h2><p><a href=\"/article/related-one\">word</a> " + "word " * 349 + "</p>"
                     + images + "</article></body></html>")
             return head + body
 
@@ -650,7 +658,7 @@ def main():
                     '"headline":"Fake Article","datePublished":"2026-11-25T00:00:00Z",'
                     '"author":{"@type":"Person","name":"Uzair Malik"},'
                     '"image":"https://example.com/og.jpg"}</script></head>')
-            body = ("<body><h1>Fake Article</h1><article><h2>A Section</h2><p>" + "word " * 350 + "</p>"
+            body = ("<body><h1>Fake Article</h1><article><h2>A Section</h2><p><a href=\"/article/related-one\">word</a> " + "word " * 349 + "</p>"
                     + images + "</article></body></html>")
             return head + body
 
@@ -874,7 +882,7 @@ def main():
                     '"image":"https://example.com/fake.jpg"}</script>')
             if robots_meta:
                 head += robots_meta
-            return head + "</head><body><h1>Fake Article</h1><article><h2>A Section</h2><p>" + "word " * 350 + "</p></article></body></html>"
+            return head + "</head><body><h1>Fake Article</h1><article><h2>A Section</h2><p><a href=\"/article/related-one\">word</a> " + "word " * 349 + "</p></article></body></html>"
 
         robots_noindex = check_article(
             _FakeNoindexArticleClient(_noindex_page('<meta name="robots" content="noindex, follow">')), "fake")
@@ -991,7 +999,7 @@ def main():
             body = "<body>"
             if h1 is not None:
                 body += "<h1>" + h1 + "</h1>"
-            return head + body + "<article><h2>A Section</h2><p>" + "word " * 350 + "</p></article></body></html>"
+            return head + body + "<article><h2>A Section</h2><p><a href=\"/article/related-one\">word</a> " + "word " * 349 + "</p></article></body></html>"
 
         # Title carries the site suffix, H1 does not — same thing.
         matching = check_article(_FakeH1Client(
@@ -1692,7 +1700,7 @@ def main():
                     '"author":{"@type":"Person","name":"Uzair Malik"},'
                     '"image":"https://example.com/fake.jpg"}</script></head>')
             body = ("<body><h1>Fake Article About Learning Python Fast</h1><article>"
-                    + headings + "<p>" + "word " * words + "</p></article></body></html>")
+                    + headings + "<p><a href=\"/article/related-one\">word</a> " + "word " * (words - 1) + "</p></article></body></html>")
             return head + body
 
         good = check_article(_FakeHeadClient(
@@ -1744,6 +1752,97 @@ def main():
     except Exception as exc:
         ok, detail = False, f"{type(exc).__name__}: {exc}"
     results.append(("Heading-structure checks (offline synthetic pages)", ok, detail))
+
+    # 24. Internal-links check (Day 24 — offline synthetic pages,
+    # no network). The links inside the article body that point at
+    # OTHER Zavia articles: a relative link and an absolute link to
+    # two different articles both count (listed once each, in
+    # order); a link back to the article itself does NOT count (it
+    # is not a link onward), nor does a link to another site, a
+    # link to a tool/guide page, or a duplicate of a link already
+    # counted. An article with no such links warns that it links
+    # to no other Zavia article (a dead end for readers and
+    # Google); an article whose only link is to itself warns the
+    # same way; a page with no <article> tag makes no
+    # internal-link claim at all (links None, count None, no
+    # warning). The helper itself: an empty body gives an empty
+    # list, a missing <article> tag gives None.
+    try:
+        class _FakeLinkClient:
+            def __init__(self, html_text):
+                self._html = html_text
+
+            def get_article(self, slug):
+                return {"slug": slug, "url": "https://zaviamagazine.dev/article/" + slug,
+                        "status": 200, "title": "Fake Article About Learning Python Fast", "html": self._html}
+
+        def _link_page(body_links):
+            head = ("<html><head><title>Fake Article About Learning Python Fast</title>"
+                    '<link rel="canonical" href="https://zaviamagazine.dev/article/fake">'
+                    '<meta name="description" content="A fine description that is long enough to pass the fifty character minimum.">'
+                    '<meta property="og:title" content="Fake Article">'
+                    '<meta property="og:description" content="A fine description.">'
+                    '<meta property="og:image" content="https://example.com/fake.jpg">'
+                    '<meta property="og:image:alt" content="A fake picture.">'
+                    '<meta name="twitter:card" content="summary_large_image">'
+                    '<script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting",'
+                    '"headline":"Fake Article","datePublished":"2026-11-25T00:00:00Z",'
+                    '"author":{"@type":"Person","name":"Uzair Malik"},'
+                    '"image":"https://example.com/fake.jpg"}</script></head>')
+            body = ("<body><h1>Fake Article About Learning Python Fast</h1><article>"
+                    "<h2>First Section</h2>" + body_links
+                    + "<p>" + "word " * 350 + "</p></article></body></html>")
+            return head + body
+
+        linked = check_article(_FakeLinkClient(_link_page(
+            '<p>Read <a href="/article/related-one">this one</a> and '
+            '<a href="https://zaviamagazine.dev/article/related-two">that one</a> too.</p>'
+            '<p>Again: <a href="/article/related-one">this one</a> (a duplicate).</p>'
+            '<p>Back to <a href="/article/fake">this article</a> itself.</p>'
+            '<p>Outside: <a href="https://example.com/somewhere">another site</a> and '
+            '<a href="/tools/cgpa-calculator">a tool</a>.</p>')), "fake")
+        none = check_article(_FakeLinkClient(_link_page(
+            "<p>No links in this body at all.</p>")), "fake")
+        only_self = check_article(_FakeLinkClient(_link_page(
+            '<p>Only <a href="/article/fake">a link to itself</a>.</p>')), "fake")
+        no_tag_page = ("<html><head><title>Fake Article About Learning Python Fast</title>"
+                       '<link rel="canonical" href="https://zaviamagazine.dev/article/fake">'
+                       '<meta name="description" content="A fine description that is long enough to pass the fifty character minimum.">'
+                       '<meta property="og:title" content="Fake Article">'
+                       '<meta property="og:description" content="A fine description.">'
+                       '<meta property="og:image" content="https://example.com/fake.jpg">'
+                       '<meta property="og:image:alt" content="A fake picture.">'
+                       '<meta name="twitter:card" content="summary_large_image">'
+                       '<script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting",'
+                       '"headline":"Fake Article","datePublished":"2026-11-25T00:00:00Z",'
+                       '"author":{"@type":"Person","name":"Uzair Malik"},'
+                       '"image":"https://example.com/fake.jpg"}</script></head>'
+                       "<body><h1>Fake Article About Learning Python Fast</h1>"
+                       '<p>Links outside the article: <a href="/article/related-one">one</a></p></body></html>')
+        no_tag = check_article(_FakeLinkClient(no_tag_page), "fake")
+        ok = (linked["internal_links"] == ["related-one", "related-two"]
+              and linked["internal_link_count"] == 2
+              and not any("no links to other Zavia articles" in w for w in linked["warnings"])
+              and none["internal_links"] == [] and none["internal_link_count"] == 0
+              and any("no links to other Zavia articles" in w for w in none["warnings"])
+              and only_self["internal_links"] == [] and only_self["internal_link_count"] == 0
+              and any("no links to other Zavia articles" in w for w in only_self["warnings"])
+              and no_tag["internal_links"] is None and no_tag["internal_link_count"] is None
+              and not any("no links to other Zavia articles" in w for w in no_tag["warnings"])
+              and _internal_article_links("<article><p>no links</p></article>",
+                                          "https://zaviamagazine.dev/article/fake") == []
+              and _internal_article_links("<p>no article tag</p>",
+                                          "https://zaviamagazine.dev/article/fake") is None
+              and _internal_article_links(
+                  '<article><a href="/article/a">A</a><a href="https://zavia-magazine.vercel.app/article/b">B</a></article>',
+                  "https://zaviamagazine.dev/article/fake") == ["a", "b"])
+        detail = (f"linked: {linked['internal_links']} (warnings={len(linked['warnings'])}); "
+                  f"none: count={none['internal_link_count']}, warnings={len(none['warnings'])}; "
+                  f"only-self: count={only_self['internal_link_count']}; "
+                  f"no <article>: links={no_tag['internal_links']}, count={no_tag['internal_link_count']}")
+    except Exception as exc:
+        ok, detail = False, f"{type(exc).__name__}: {exc}"
+    results.append(("Internal-links check (offline synthetic pages)", ok, detail))
 
     print("Zavia agent — smoke test (no token needed)")
     print("-" * 55)

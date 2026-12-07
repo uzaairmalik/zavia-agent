@@ -59,6 +59,15 @@
   inside the <article> tag count (the page chrome holds headings
   of its own), and a short article is not nagged about subheadings
   (it is already warned about as thin content).
+  And it checks the links inside the article body that point at
+  other Zavia articles: an article that links to nothing else on
+  the site is a dead end — readers who finish it have nowhere to
+  go next, and Google gets no help finding the site's other pages
+  from this one. A warning, not a failure — only the links inside
+  the <article> tag count (the nav, footer and "related articles"
+  sit outside it), a link back to the article itself does not
+  count, and links to tools, guides or other sites do not count
+  either.
 - check_articles(slugs): same checks for several slugs at once.
 - check_sitemap_seo(): same checks for EVERY article in the sitemap
   (a weekly sweep — no slug list to type).
@@ -322,6 +331,56 @@ def _heading_skips(levels):
                 skips.append(skip)
         previous = level
     return skips
+
+
+# Internal links (Day 24): the other Zavia articles the article body
+# links to. Internal links are how readers (and Google) move around
+# the site — an article that links to nothing else is a dead end:
+# a reader who finishes it has nowhere to go next, and Google gives
+# the site's other pages no help from this one.
+def _internal_article_links(html_text, page_url):
+    """Slugs of the OTHER Zavia articles linked from the article body — or None.
+
+    Only the links inside the <article> tag count: the nav, footer and
+    "related articles" sit outside it, so only the author's own links
+    are measured. A link counts when it points at /article/<slug> on
+    a Zavia host (a relative link counts too — it resolves against
+    the article's own URL) and the slug is not this article's own:
+    a link back to the article itself is not a link onward. Links to
+    tools, guides, categories and other sites do not count either
+    (they are not links to another article). Duplicates are listed
+    once, in the order they first appear.
+
+    Returns None when the page has no <article> tag — then no claim
+    is made rather than a wrong one (same rule as the word count).
+    """
+    match = ARTICLE_RE.search(html_text or "")
+    if not match:
+        return None
+    own_path = urlparse(page_url).path.rstrip("/") or "/"
+    slugs = []
+    seen = set()
+    for href in LINK_HREF_RE.findall(match.group(1)):
+        href = (href or "").strip()
+        if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
+            continue
+        absolute = urljoin(page_url, href)
+        parsed = urlparse(absolute)
+        if parsed.scheme not in ("http", "https"):
+            continue
+        if parsed.netloc and parsed.netloc not in INTERNAL_HOSTS:
+            continue  # a link to another site is not an internal link
+        path = parsed.path.rstrip("/") or "/"
+        if not path.startswith("/article/"):
+            continue  # a tool, guide, category or listing page, not an article
+        if path == own_path:
+            continue  # a link to this article itself is not a link onward
+        slug = path.split("/article/", 1)[1].strip("/")
+        if not slug or "/" in slug or slug in seen:
+            continue
+        seen.add(slug)
+        slugs.append(slug)
+    return slugs
 
 
 # Title vs H1 (Day 17): the first <h1> on the page, as text.
@@ -784,6 +843,18 @@ def check_article(client, slug):
       tag, no heading-structure claim is made (same rule as the
       word count).
 
+    Internal-link warnings (Day 24) — also warnings, not failures:
+    - No links to other Zavia articles inside the article body:
+      the article is a dead end — a reader who finishes it has
+      nowhere to go next on the site, and Google gets no help
+      finding the site's other pages from this one. Only the links
+      inside the <article> tag count (the nav, footer and "related
+      articles" sit outside it, so only the author's own links are
+      measured), a link back to the article itself does not count,
+      and links to tools, guides or other sites do not count
+      either. When the page has no <article> tag, no claim is made
+      (same rule as the word count).
+
     Returns a dict:
     {
       "slug": str, "url": str, "status": int|None,
@@ -794,6 +865,8 @@ def check_article(client, slug):
       "h2_count": int|None,   # <h2> subheadings in the <article> body (None when no <article> tag)
       "heading_levels": [int, ...]|None,   # heading levels in the article body, in order (None when no <article> tag)
       "heading_skips": [str, ...],   # skipped levels, e.g. ["H1 → H3"] (empty when none)
+      "internal_links": [str, ...]|None,   # slugs of the OTHER Zavia articles linked from the article body (None when no <article> tag)
+      "internal_link_count": int|None,   # how many other articles the body links to (None when no <article> tag)
       "image_count": int|None,   # <img> tags in the <article> body (None when no <article> tag)
       "images_missing_alt": int|None,   # of those, how many have no (or empty) alt text
       "image_broken": [{"url": str, "status": int}, ...],   # body pictures that do not load
@@ -919,6 +992,11 @@ def check_article(client, slug):
     heading_levels = _heading_levels(html_text)
     h2_count = heading_levels.count(2) if heading_levels is not None else None
     heading_skips = _heading_skips(heading_levels)
+    # Internal links (Day 24): the other Zavia articles linked from
+    # inside the article body. None when there is no <article> tag —
+    # then no claim is made (same rule as the word count).
+    internal_links = _internal_article_links(html_text, info["url"])
+    internal_link_count = len(internal_links) if internal_links is not None else None
     schema = _structured_data(html_text)
     # Noindex (Day 16): a robots/googlebot meta tag saying noindex.
     noindex_found, noindex_source = _robots_meta_noindex(html_text)
@@ -1035,6 +1113,13 @@ def check_article(client, slug):
             if heading_skips:
                 shown = ", ".join(heading_skips)
                 warnings.append(f"heading levels skip ({shown}) — use headings in order (H1, then H2, then H3) so Google and screen readers can follow the structure")
+        # Internal links (Day 24): an article that links to no other
+        # Zavia article is a dead end — a reader who finishes it has
+        # nowhere to go next on the site. Only when the article body
+        # was found (internal_links is None without an <article> tag
+        # — then no claim is made).
+        if internal_links is not None and not internal_links:
+            warnings.append("no links to other Zavia articles in the article body — add a link to a related article so readers (and Google) can find more of the site")
         # Structured data (Day 11): JSON-LD with an Article node.
         if not schema["jsonld_found"]:
             warnings.append("no structured data (JSON-LD) — Google cannot show rich results for this article")
@@ -1084,6 +1169,8 @@ def check_article(client, slug):
         "h2_count": h2_count,
         "heading_levels": heading_levels,
         "heading_skips": heading_skips,
+        "internal_links": internal_links,
+        "internal_link_count": internal_link_count,
         "image_count": image_count,
         "images_missing_alt": images_missing_alt,
         "image_broken": image_broken,
