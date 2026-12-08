@@ -13,7 +13,7 @@ It does seventeen useful jobs, and nothing else:
 6. **Find junk / test articles** — test slugs still live in the sitemap, so you can delete them in the admin panel
 7. **Save an SEO report** — a bulk check or full audit saved as a dated Markdown file, so you have a record to look back at
 8. **Web dashboard** — the same jobs in your browser
-9. **Sitemap liveness check** — every URL in the sitemap fetched, so dead pages (articles lost from the database that Google still links to) get found in one run
+9. **Sitemap liveness check** — every URL in the sitemap fetched, so dead pages (articles lost from the database that Google still links to) get found in one run — and a page that fails the first fetch is retried before it is called dead, because the site sometimes serves a short-lived 404 for a live article; a page that loads on a retry is listed separately as "flapping" (alive, but flickering), not broken
 10. **Crawl-files check** — `/robots.txt` and `/llms.txt`, the files crawlers read before anything else: a robots.txt that blocks every crawler would stop Google crawling the whole site, so that is a failure; a missing robots.txt, a robots.txt with no Sitemap line, or a missing llms.txt are warnings
 11. **Pages check** — every non-article page in the sitemap (the tools pages, the games, the guides, the Quran pages, the homepage) for title, meta description, H1 count and canonical — the pages the article checks never see, so a game page with no meta description or five H1s finally shows up
 12. **Noindex check** — every URL in the sitemap, checked for a `noindex` tag: a page that tells Google not to index it never ranks, even though the sitemap lists it — usually a tag left over from when the page was a draft
@@ -415,6 +415,16 @@ pages fail at once with 500/502/503, the database is probably having
 one of its short drops — wait a few minutes and run it again before
 treating those pages as dead. The dashboard has the same check as a
 button in its SEO card.
+
+A page is only called dead after it fails **three** fetches in a row
+(first try + 2 retries, 2 seconds apart). The site sometimes serves a
+short-lived 404 for a live article — on 7 Dec 2026 a run found 28–34
+of the first 150 articles 404ing, a different set on the next run, and
+two of them loading fine later — so one failed fetch is not proof the
+page is dead. A page that fails first and loads on a retry is listed
+separately as "flapping" (alive, but flickering): it does not fail the
+check, and if the same URLs flicker on the next run too, the flare is
+still happening rather than a list of dead pages.
 
 ### Crawl-files check (/robots.txt + /llms.txt)
 

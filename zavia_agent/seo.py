@@ -5,7 +5,11 @@
 - check_sitemap_live(): fetch EVERY URL in the sitemap and report any
   that does not return 200 — the full sweep that catches dead pages
   the 10-URL sample misses (e.g. articles lost from the database
-  that Google still links to).
+  that Google still links to). A page that fails the first fetch is
+  retried before it is called dead: the site sometimes serves a
+  short-lived 404 for a live article, so a page that loads on a
+  retry is reported separately as "flapping" (alive, but flickering)
+  rather than broken.
 - check_article(slug): fetch one article page, confirm it loads, that a
   <title> is present, that a canonical link is present, and that it has
   a meta description + Open Graph tags (warnings, not failures).
@@ -163,6 +167,17 @@ INTERNAL_HOSTS = ("zaviamagazine.dev", "zavia-magazine.vercel.app")
 SKIP_PREFIXES = ("/api/", "/_next/")
 SKIP_EXTENSIONS = (".js", ".css", ".png", ".jpg", ".jpeg", ".webp", ".svg", ".ico", ".pdf", ".xml", ".woff", ".woff2")
 LINK_HREF_RE = re.compile(r'<a\s[^>]*href=["\']([^"\']+)["\']', re.IGNORECASE)
+# Sitemap liveness retries (Day 25): a page that answers non-200 is
+# fetched again before it is called dead — the site sometimes serves
+# a short-lived 404 for a live article (a cached-404 / ISR flare
+# seen 7 Dec 2026: 28-34 of the first 150 articles 404'd in one run,
+# a different set in the next, and two of them 200'd later), so one
+# failed fetch is not proof the page is dead. A page that fails the
+# first fetch but loads on a retry is "flapping": alive, but worth
+# watching — if the same URLs flicker on the next run too, the flare
+# is still happening, not a dead page.
+LIVENESS_ATTEMPTS = 3  # first try + 2 retries
+LIVENESS_RETRY_DELAY = 2  # seconds between retries
 
 CANONICAL_RE = re.compile(r'<link[^>]+rel=["\']canonical["\'][^>]*>', re.IGNORECASE)
 HREF_RE = re.compile(r'href=["\']([^"\']+)["\']', re.IGNORECASE)
@@ -666,7 +681,56 @@ def check_sitemap(client=None, sample=10, timeout=15):
     }
 
 
-def check_sitemap_live(client=None, timeout=10, progress=None):
+def _fetch_url_with_retries(session, url, timeout, retry_delay=LIVENESS_RETRY_DELAY):
+    """Fetch one URL, retrying a non-200 answer (Day 25).
+
+    A page that 404s (or 500s, or fails to fetch) is tried again up
+    to LIVENESS_ATTEMPTS times in total, with a short pause between
+    tries — a single failed fetch can be a short-lived flare, not a
+    dead page (see LIVENESS_ATTEMPTS above). A retry that returns 200
+    means the page is alive: it is reported as "flapping", not broken.
+
+    Returns a dict:
+    {
+      "url": str,
+      "status": int|None,        # the FINAL fetch's status (200 when it recovered)
+      "error": str|None,         # the FINAL fetch's error (None when it recovered)
+      "attempts": int,           # how many fetches it took (1 when the first try worked)
+      "first_status": int|None,  # what the FIRST fetch answered
+      "first_error": str|None,   # what the FIRST fetch failed with
+      "recovered": bool,         # True when a later fetch returned 200 after a failed first one
+    }
+    """
+    first_status = None
+    first_error = None
+    status = None
+    error = None
+    attempts = 0
+    for attempt in range(1, LIVENESS_ATTEMPTS + 1):
+        attempts = attempt
+        try:
+            resp = session.get(url, timeout=timeout)
+            status, error = resp.status_code, None
+        except Exception as exc:  # network error, timeout, DNS, ...
+            status, error = None, str(exc)[:120]
+        if attempt == 1:
+            first_status, first_error = status, error
+        if status == 200:
+            break
+        if attempt < LIVENESS_ATTEMPTS and retry_delay:
+            time.sleep(retry_delay)
+    return {
+        "url": url,
+        "status": status,
+        "error": error,
+        "attempts": attempts,
+        "first_status": first_status,
+        "first_error": first_error,
+        "recovered": status == 200 and (first_status != 200 or first_error is not None),
+    }
+
+
+def check_sitemap_live(client=None, timeout=10, progress=None, retry_delay=LIVENESS_RETRY_DELAY):
     """Check EVERY URL in the sitemap, not just a sample.
 
     check_sitemap() above only fetches the first 10 URLs — fine as a
@@ -686,35 +750,49 @@ def check_sitemap_live(client=None, timeout=10, progress=None):
     MANY URLs fail at once with 500s, wait a few minutes and run it
     again before treating them as dead.
 
+    A page that fails the first fetch is retried (Day 25): the site
+    sometimes serves a short-lived 404 for a live article (a
+    cached-404 / ISR flare — 28-34 of the first 150 articles 404'd
+    in one run on 7 Dec 2026, a different set in the next), so a URL
+    is only called broken when it fails every attempt. A page that
+    failed first but loaded on a retry is listed separately as
+    "flapping" — alive, but flickering; if the same URLs flicker on
+    the next run too, the flare is still happening.
+
     progress: optional callback called as progress(done, total) after
     each URL, so a long run can show it is still working.
+
+    retry_delay: seconds between retries (0 in tests, so the retry
+    logic runs without waiting).
 
     Returns a dict:
     {
       "total_urls": int,
       "checked": [{"url": str, "status": int|None, "error": str|None}, ...],
-      "broken": [{"url": str, "status": int|None, "error": str|None}, ...],
-      "ok": bool,   # True when every sitemap URL returned 200
+      "broken": [{"url": str, "status": int|None, "error": str|None, "attempts": int}, ...],
+      "flapping": [{"url": str, "first_status": int|None, "first_error": str|None, "attempts": int}, ...],
+      "ok": bool,   # True when every sitemap URL returned 200 (a flapping page is alive, so it does not fail the check)
       "summary": str,
     }
-    Broken means a non-200 status or a request that failed outright.
+    Broken means a non-200 status (or a request that failed outright)
+    on EVERY attempt. Flapping means the first fetch failed but a
+    retry returned 200.
     """
     client = client or ZaviaClient()
     urls = client.get_sitemap_urls()
     checked = []
     broken = []
+    flapping = []
     for i, url in enumerate(urls, 1):
-        try:
-            # Plain session GET (no client retries — a URL that needs
-            # three attempts is slow enough to count as broken anyway,
-            # and a retry would hide a flapping database).
-            resp = client.session.get(url, timeout=timeout)
-            status, error = resp.status_code, None
-        except Exception as exc:  # network error, timeout, DNS, ...
-            status, error = None, str(exc)[:120]
-        checked.append({"url": url, "status": status, "error": error})
-        if status != 200:
-            broken.append({"url": url, "status": status, "error": error})
+        result = _fetch_url_with_retries(client.session, url, timeout, retry_delay)
+        checked.append({"url": url, "status": result["status"], "error": result["error"]})
+        if result["status"] != 200:
+            broken.append({"url": url, "status": result["status"],
+                           "error": result["error"], "attempts": result["attempts"]})
+        elif result["recovered"]:
+            flapping.append({"url": url, "first_status": result["first_status"],
+                             "first_error": result["first_error"],
+                             "attempts": result["attempts"]})
         if progress:
             progress(i, len(urls))
     ok = not broken
@@ -722,10 +800,13 @@ def check_sitemap_live(client=None, timeout=10, progress=None):
         parts = [f"Checked {len(urls)} URL(s) in the sitemap; {len(broken)} broken"]
     else:
         parts = [f"Checked {len(urls)} URL(s) in the sitemap; all returned 200"]
+    if flapping:
+        parts.append(f"{len(flapping)} flickered (failed first, then loaded on a retry)")
     return {
         "total_urls": len(urls),
         "checked": checked,
         "broken": broken,
+        "flapping": flapping,
         "ok": ok,
         "summary": "; ".join(parts) + ".",
     }

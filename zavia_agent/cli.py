@@ -278,12 +278,20 @@ def do_sitemap_check(client):
         print("Dead URLs (fix or remove these — Google still sends clicks to them):")
         for item in report["broken"]:
             detail = f"HTTP {item['status']}" if item["status"] else f"error: {item['error']}"
-            print(f"  - {item['url']}  ({detail})")
+            print(f"  - {item['url']}  ({detail}; failed all {item['attempts']} attempts)")
         statuses = {item["status"] for item in report["broken"]}
         if 500 in statuses or 502 in statuses or 503 in statuses:
             print("\nNote: several pages returned 500/502/503 — that can be a "
                   "temporary database drop, not dead pages. Wait a few minutes "
                   "and run this again before treating them as dead.")
+    if report.get("flapping"):
+        print("Flickering pages (failed first, then loaded on a retry — alive, not dead):")
+        for item in report["flapping"]:
+            detail = f"HTTP {item['first_status']}" if item["first_status"] else f"error: {item['first_error']}"
+            print(f"  - {item['url']}  (first try: {detail}; loaded on attempt {item['attempts']})")
+        print("\nNote: if the same URLs flicker on the next run too, the site is "
+              "still serving short-lived 404s for live articles — a flare to "
+              "watch, not a list of dead pages.")
     return report
 
 

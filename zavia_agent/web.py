@@ -299,11 +299,19 @@ def sitemap_check():
             lines.append("Dead URLs (Google still sends clicks to these):")
             for item in report["broken"]:
                 detail = f"HTTP {item['status']}" if item["status"] else f"error: {item['error']}"
-                lines.append(f"  - {item['url']}  ({detail})")
+                lines.append(f"  - {item['url']}  ({detail}; failed all {item['attempts']} attempts)")
             if any(item["status"] in (500, 502, 503) for item in report["broken"]):
                 lines.append("Note: several pages returned 500/502/503 — that can be a "
                              "temporary database drop, not dead pages. Wait a few minutes "
                              "and run this again before treating them as dead.")
+        if report.get("flapping"):
+            lines.append("Flickering pages (failed first, then loaded on a retry — alive, not dead):")
+            for item in report["flapping"]:
+                detail = f"HTTP {item['first_status']}" if item["first_status"] else f"error: {item['first_error']}"
+                lines.append(f"  - {item['url']}  (first try: {detail}; loaded on attempt {item['attempts']})")
+            lines.append("Note: if the same URLs flicker on the next run too, the site is "
+                         "still serving short-lived 404s for live articles — a flare to "
+                         "watch, not a list of dead pages.")
         msg = "\n".join(lines)
     except ZaviaError as exc:
         msg = "Sitemap check failed:\n" + str(exc)

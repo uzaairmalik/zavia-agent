@@ -338,8 +338,12 @@ def main():
     results.append(("Social preview image checks (offline synthetic pages)", ok, detail))
 
     # 10. Sitemap liveness check (offline — fake client, no network).
-    # A 404 and a request error both count as broken; a 200 does not;
-    # an all-200 sitemap is OK. Progress is called once per URL.
+    # A 404 and a request error both count as broken — but only after
+    # every retry fails (Day 25: a single failed fetch can be a
+    # short-lived 404 flare, not a dead page); a 200 does not; an
+    # all-200 sitemap is OK. A page that 404s first and loads on a
+    # retry is "flapping" (alive, not broken), with the first status
+    # and the attempt it loaded on. Progress is called once per URL.
     try:
         class _FakeResp:
             def __init__(self, status):
@@ -350,7 +354,12 @@ def main():
                 self._answers = answers
 
             def get(self, url, timeout=None):
+                # An answer may be one value, or a list of values —
+                # one per attempt, so a page can 404 first and load
+                # on a retry (flapping).
                 answer = self._answers.get(url)
+                if isinstance(answer, list):
+                    answer = answer.pop(0) if answer else 404
                 if isinstance(answer, Exception):
                     raise answer
                 return _FakeResp(answer)
@@ -366,20 +375,33 @@ def main():
         urls = ["https://zaviamagazine.dev/article/good-one",
                 "https://zaviamagazine.dev/article/dead-one",
                 "https://zaviamagazine.dev/tools/cgpa-calculator",
-                "https://zaviamagazine.dev/article/timeout-one"]
+                "https://zaviamagazine.dev/article/timeout-one",
+                "https://zaviamagazine.dev/article/flappy-one"]
         answers = {urls[0]: 200, urls[1]: 404, urls[2]: 200,
-                   urls[3]: ConnectionError("boom")}
+                   urls[3]: ConnectionError("boom"),
+                   urls[4]: [404, 200]}
         seen = []
         mixed = check_sitemap_live(_FakeLiveClient(urls, answers),
-                                   progress=lambda d, t: seen.append((d, t)))
-        clean = check_sitemap_live(_FakeLiveClient(urls[:1], {urls[0]: 200}))
-        ok = (mixed["total_urls"] == 4 and len(mixed["broken"]) == 2
+                                   progress=lambda d, t: seen.append((d, t)),
+                                   retry_delay=0)
+        clean = check_sitemap_live(_FakeLiveClient(urls[:1], {urls[0]: 200}),
+                                   retry_delay=0)
+        ok = (mixed["total_urls"] == 5 and len(mixed["broken"]) == 2
               and mixed["broken"][0]["url"] == urls[1] and mixed["broken"][0]["status"] == 404
+              and mixed["broken"][0]["attempts"] == 3
               and mixed["broken"][1]["url"] == urls[3] and mixed["broken"][1]["status"] is None
-              and not mixed["ok"] and len(seen) == 4 and seen[-1] == (4, 4)
-              and clean["ok"] and clean["broken"] == [])
+              and mixed["broken"][1]["attempts"] == 3
+              and not mixed["ok"] and len(seen) == 5 and seen[-1] == (5, 5)
+              and len(mixed["flapping"]) == 1
+              and mixed["flapping"][0]["url"] == urls[4]
+              and mixed["flapping"][0]["first_status"] == 404
+              and mixed["flapping"][0]["attempts"] == 2
+              and "1 flickered" in mixed["summary"]
+              and clean["ok"] and clean["broken"] == [] and clean["flapping"] == [])
         detail = (f"mixed sitemap: {mixed['total_urls']} URLs, {len(mixed['broken'])} broken "
-                  f"({mixed['broken'][0]['status']}, error); clean sitemap: ok={clean['ok']}")
+                  f"({mixed['broken'][0]['status']}, error — each after 3 attempts), "
+                  f"{len(mixed['flapping'])} flapping (404 then 200 on attempt 2); "
+                  f"clean sitemap: ok={clean['ok']}")
     except Exception as exc:
         ok, detail = False, f"{type(exc).__name__}: {exc}"
     results.append(("Sitemap liveness check (offline fake sitemap)", ok, detail))
