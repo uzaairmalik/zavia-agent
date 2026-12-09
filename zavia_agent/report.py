@@ -11,7 +11,7 @@ Mon/Wed/Fri; this module is Zavia's version of it:
   broken links, per-article title/canonical/meta-description/OG/
   preview-image/H1/word-count/structured-data/title-length/
   image-alt-text/broken-image/noindex/title-vs-H1/heading-structure/
-  internal-links checks, per-page title/meta-
+  internal-links/generic-anchor-text checks, per-page title/meta-
   description/H1/canonical/noindex/title-vs-H1 checks for every NON-article URL in the
   sitemap, plus the junk-article finder) and returns one
   structured result.
@@ -73,6 +73,7 @@ LOWER_IS_BETTER = (
     "title_h1_issues",
     "heading_issues",
     "internal_link_issues",
+    "anchor_text_issues",
     "page_issues",
     "pages_failed",
     "pages_warned",
@@ -116,7 +117,7 @@ def run_audit(client=None, link_sample=10):
                  duplicate_descriptions, junk_articles, og_image_issues,
                  structured_data_issues, title_issues, image_alt_issues,
                  broken_image_issues, noindex_issues, title_h1_issues,
-                 heading_issues, internal_link_issues,
+                 heading_issues, internal_link_issues, anchor_text_issues,
                  total_issues, fail_issues, warn_issues},
       "issues": [issue dict, ...],   # fails first, then warnings
       "checks": {"sitemap": str, "articles": str, "pages": str, "junk": str},
@@ -358,6 +359,24 @@ def run_audit(client=None, link_sample=10):
                 f"article:{slug}:no-internal-links", "warn", "no-internal-links", slug,
                 f"Article '{slug}' links to no other Zavia article in its body — add a link to a related article so readers (and Google) can find more of the site.",
             ))
+        # Generic anchor text (Day 26): a link inside the article
+        # body that just says "click here" or "read more" tells
+        # Google nothing about the page it points at. A warning,
+        # not a failure: the article loads, its links just waste
+        # their words. One issue per article, so rewording the
+        # links shows as "improved" next run. Only when the
+        # article body was found — a page with no <article> tag
+        # makes no anchor-text claim (generic_anchor_links is
+        # None). The issue shows up to 3 of the generic words, so
+        # the fix is obvious.
+        generic_anchors = result.get("generic_anchor_links") or []
+        if generic_anchors:
+            shown = ", ".join(f"\"{item['text']}\"" for item in generic_anchors[:3])
+            extra = f" (+{len(generic_anchors) - 3} more)" if len(generic_anchors) > 3 else ""
+            issues.append(_issue(
+                f"article:{slug}:generic-anchor-text", "warn", "generic-anchor-text", slug,
+                f"Article '{slug}' has {len(generic_anchors)} link(s) with generic anchor text ({shown}{extra}) — Google reads anchor text to understand the linked page; use words that describe where the link goes.",
+            ))
     # Non-article pages (Day 15): tools, games, guides, Quran pages
     # and the homepage — the pages the article checks never see. A
     # 404, a missing title or a missing canonical is a FAIL (the page
@@ -554,6 +573,10 @@ def run_audit(client=None, link_sample=10):
                 1 for i in issues
                 if i["kind"] == "no-internal-links"
             ),
+            "anchor_text_issues": sum(
+                1 for i in issues
+                if i["kind"] == "generic-anchor-text"
+            ),
             "page_issues": sum(
                 1 for i in issues
                 if i["kind"].startswith("page-")
@@ -704,6 +727,7 @@ def _count_rows(audit):
         ("Pages whose <title> and first <h1> say different things (Google uses both to understand what the page is about)", counts["title_h1_issues"]),
         ("Articles with a heading-structure problem (no <h2> subheadings in a long article, or heading levels that skip — H1 straight to H3)", counts["heading_issues"]),
         ("Articles that link to no other Zavia article in the body (a dead end — readers and Google get no path onward; add a link to a related article)", counts["internal_link_issues"]),
+        ("Articles with links that use generic anchor text (\"click here\", \"read more\" — Google reads anchor text to understand the linked page; use words that describe where the link goes)", counts["anchor_text_issues"]),
         ("Non-article pages checked (title, meta description, H1 count, canonical)", counts["pages_checked"]),
         ("Non-article pages failed (404 / no title / no canonical)", counts["pages_failed"]),
         ("Non-article pages with warnings (missing or odd-length description, wrong H1 count, canonical pointing elsewhere)", counts["pages_warned"]),

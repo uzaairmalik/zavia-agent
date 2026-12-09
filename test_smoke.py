@@ -100,13 +100,15 @@ def main():
     # Day 10), the structured-data fields (JSON-LD + Article
     # schema, added Day 11), the title-length + image alt-text
     # fields (added Day 12), the heading-structure fields (H2
-    # count + heading levels + skipped levels, added Day 23) and
-    # the internal-links fields (other Zavia articles linked from
-    # the body, added Day 24).
+    # count + heading levels + skipped levels, added Day 23), the
+    # internal-links fields (other Zavia articles linked from
+    # the body, added Day 24) and the generic-anchor-text fields
+    # (body links that just say "click here" / "read more",
+    # added Day 26).
     # Presence + types only — the exact H1/word values are live
     # content and change (a real article can legitimately have 2 H1s
     # or a long description; the precise logic is covered by the
-    # offline synthetic tests 8, 9, 11, 12, 14, 17 and 23).
+    # offline synthetic tests 8, 9, 11, 12, 14, 17, 23, 24 and 25).
     try:
         if not first_slug:
             raise ZaviaError("No article slug from the sitemap to check.")
@@ -141,7 +143,11 @@ def main():
               and (one.get("internal_links") is None
                    or isinstance(one.get("internal_links"), list))
               and (one.get("internal_link_count") is None
-                   or isinstance(one.get("internal_link_count"), int)))
+                   or isinstance(one.get("internal_link_count"), int))
+              and (one.get("generic_anchor_links") is None
+                   or isinstance(one.get("generic_anchor_links"), list))
+              and (one.get("generic_anchor_count") is None
+                   or isinstance(one.get("generic_anchor_count"), int)))
         detail = (f"{one['slug']}: canonical_matches={one['canonical_matches']}, "
                   f"description {one['description_length']} chars, "
                   f"title {one['title_length']} chars, "
@@ -158,10 +164,11 @@ def main():
                   f"title_matches_h1={one['title_matches_h1']}, "
                   f"h2_count={one['h2_count']}, heading_skips={one['heading_skips']}, "
                   f"internal_links={one['internal_link_count']}, "
+                  f"generic_anchor_text={one['generic_anchor_count']}, "
                   f"{len(one['warnings'])} warning(s)")
     except ZaviaError as exc:
         ok, detail = False, str(exc)
-    results.append(("Single-article check reports canonical + description length + H1/word count + preview image + structured data + title length + image alt text + broken images + title vs H1 + heading structure + internal links", ok, detail))
+    results.append(("Single-article check reports canonical + description length + H1/word count + preview image + structured data + title length + image alt text + broken images + title vs H1 + heading structure + internal links + generic anchor text", ok, detail))
 
     # 6. Every module imports (the Day 6 refactor broke cli.py + web.py
     # silently by gutting report.py, and had also deleted this guard —
@@ -1865,6 +1872,100 @@ def main():
     except Exception as exc:
         ok, detail = False, f"{type(exc).__name__}: {exc}"
     results.append(("Internal-links check (offline synthetic pages)", ok, detail))
+
+    # 25. Generic anchor-text check (Day 26 — offline synthetic
+    # pages, no network). Google reads anchor text to understand
+    # what the linked page is about, so a link that just says
+    # "click here" or "read more" wastes the link. A page whose
+    # links all describe where they go warns about nothing; a
+    # page with three generic links ("click here" to an article,
+    # "read more" to another site, "Click Here." — same empty
+    # word, only louder — to a second article) warns that 3 links
+    # use generic anchor text and names them. A duplicate of a
+    # generic link is listed once; a link that is only a picture
+    # has no anchor text to judge; a mailto: link and an #anchor
+    # link that say "click here" / "here" are not links to a
+    # page, so they do not count either. A page with no <article>
+    # tag makes no anchor-text claim at all (links None, count
+    # None, no warning). The helper itself: an empty body gives
+    # an empty list, a missing <article> tag gives None, and the
+    # match is case-insensitive.
+    try:
+        from zavia_agent.seo import _generic_anchor_links
+
+        class _FakeAnchorClient:
+            def __init__(self, html_text):
+                self._html = html_text
+
+            def get_article(self, slug):
+                return {"slug": slug, "url": "https://zaviamagazine.dev/article/" + slug,
+                        "status": 200, "title": "Fake Article About Learning Python Fast", "html": self._html}
+
+        def _anchor_page(body_links):
+            head = ("<html><head><title>Fake Article About Learning Python Fast</title>"
+                    '<link rel="canonical" href="https://zaviamagazine.dev/article/fake">'
+                    '<meta name="description" content="A fine description that is long enough to pass the fifty character minimum.">'
+                    '<meta property="og:title" content="Fake Article">'
+                    '<meta property="og:description" content="A fine description.">'
+                    '<meta property="og:image" content="https://example.com/fake.jpg">'
+                    '<meta property="og:image:alt" content="A fake picture.">'
+                    '<meta name="twitter:card" content="summary_large_image">'
+                    '<script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting",'
+                    '"headline":"Fake Article","datePublished":"2026-11-25T00:00:00Z",'
+                    '"author":{"@type":"Person","name":"Uzair Malik"},'
+                    '"image":"https://example.com/fake.jpg"}</script></head>')
+            body = ("<body><h1>Fake Article About Learning Python Fast</h1><article>"
+                    "<h2>First Section</h2>" + body_links
+                    + "<p>" + "word " * 350 + "</p></article></body></html>")
+            return head + body
+
+        good = check_article(_FakeAnchorClient(_anchor_page(
+            '<p>Read <a href="/article/related-one">our guide to freelancing in Pakistan</a> '
+            'and <a href="https://example.com/guide">the official Python tutorial</a>.</p>')), "fake")
+        generic = check_article(_FakeAnchorClient(_anchor_page(
+            '<p>Read <a href="/article/related-one">click here</a> and '
+            '<a href="https://example.com/guide">read more</a>.</p>'
+            '<p>Also <a href="/article/related-two">Click Here.</a></p>'
+            '<p>Again: <a href="/article/related-one">click here</a> (a duplicate).</p>'
+            '<p>Picture only: <a href="/article/related-three"><img src="https://example.com/pic.jpg" alt="A picture."></a></p>'
+            '<p>Email: <a href="mailto:someone@example.com">click here</a> and '
+            'jump: <a href="#top">here</a>.</p>')), "fake")
+        no_tag_page = ("<html><head><title>Fake Article About Learning Python Fast</title>"
+                       '<link rel="canonical" href="https://zaviamagazine.dev/article/fake">'
+                       '<meta name="description" content="A fine description that is long enough to pass the fifty character minimum.">'
+                       '<meta property="og:title" content="Fake Article">'
+                       '<meta property="og:description" content="A fine description.">'
+                       '<meta property="og:image" content="https://example.com/fake.jpg">'
+                       '<meta property="og:image:alt" content="A fake picture.">'
+                       '<meta name="twitter:card" content="summary_large_image">'
+                       '<script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting",'
+                       '"headline":"Fake Article","datePublished":"2026-11-25T00:00:00Z",'
+                       '"author":{"@type":"Person","name":"Uzair Malik"},'
+                       '"image":"https://example.com/fake.jpg"}</script></head>'
+                       "<body><h1>Fake Article About Learning Python Fast</h1>"
+                       '<p>Links outside the article: <a href="/article/related-one">click here</a></p></body></html>')
+        no_tag = check_article(_FakeAnchorClient(no_tag_page), "fake")
+        ok = (good["generic_anchor_links"] == [] and good["generic_anchor_count"] == 0
+              and not good["warnings"]
+              and generic["generic_anchor_links"] == [
+                  {"href": "/article/related-one", "text": "click here"},
+                  {"href": "https://example.com/guide", "text": "read more"},
+                  {"href": "/article/related-two", "text": "Click Here."}]
+              and generic["generic_anchor_count"] == 3
+              and any("3 links in the article use generic anchor text" in w for w in generic["warnings"])
+              and any('"click here", "read more", "Click Here."' in w for w in generic["warnings"])
+              and no_tag["generic_anchor_links"] is None and no_tag["generic_anchor_count"] is None
+              and not any("generic anchor text" in w for w in no_tag["warnings"])
+              and _generic_anchor_links("<article><p>no links</p></article>") == []
+              and _generic_anchor_links("<p>no article tag</p>") is None
+              and _generic_anchor_links(
+                  '<article><a href="/x">READ MORE</a></article>') == [{"href": "/x", "text": "READ MORE"}])
+        detail = (f"good: generic={good['generic_anchor_count']}, warnings={len(good['warnings'])}; "
+                  f"generic: {generic['generic_anchor_links']} (warnings={len(generic['warnings'])}); "
+                  f"no <article>: links={no_tag['generic_anchor_links']}, count={no_tag['generic_anchor_count']}")
+    except Exception as exc:
+        ok, detail = False, f"{type(exc).__name__}: {exc}"
+    results.append(("Generic anchor-text check (offline synthetic pages)", ok, detail))
 
     print("Zavia agent — smoke test (no token needed)")
     print("-" * 55)

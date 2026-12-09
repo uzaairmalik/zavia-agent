@@ -72,6 +72,15 @@
   sit outside it), a link back to the article itself does not
   count, and links to tools, guides or other sites do not count
   either.
+  And it checks the words on the links inside the article body:
+  a link that just says "click here" or "read more" is generic
+  anchor text — Google reads anchor text to understand what the
+  linked page is about, so a generic word wastes the link (and a
+  screen reader hears nothing useful either). The words on the
+  link should describe where it goes instead. A warning, not a
+  failure — only the links inside the <article> tag count, a link
+  that is only a picture has no anchor text to judge, and a page
+  with no <article> tag makes no claim.
 - check_articles(slugs): same checks for several slugs at once.
 - check_sitemap_seo(): same checks for EVERY article in the sitemap
   (a weekly sweep — no slug list to type).
@@ -396,6 +405,73 @@ def _internal_article_links(html_text, page_url):
         seen.add(slug)
         slugs.append(slug)
     return slugs
+
+
+# Generic anchor text (Day 26): the visible words on a link. Google
+# reads anchor text to understand what the linked page is about — a
+# link that just says "click here" tells Google (and a screen reader
+# hearing the link out of context) nothing about where it goes. The
+# words on the link should describe the destination instead ("our
+# guide to freelancing in Pakistan"), so the link does some work for
+# the page it points at. These are the words that say nothing: the
+# comparison is on the text lowercased, with whitespace collapsed
+# and trailing punctuation (".", "!", "?") stripped, so "Click
+# Here." still counts — it is the same empty word, only louder.
+GENERIC_ANCHOR_TEXTS = (
+    "click here", "here", "read more", "click", "click this",
+    "this", "this link", "link", "more", "read this",
+    "tap here", "see here", "check this out",
+)
+ANCHOR_TAG_RE = re.compile(r'<a\b([^>]*)>(.*?)</a>', re.IGNORECASE | re.DOTALL)
+
+
+def _generic_anchor_links(html_text):
+    """Links in the article body whose visible text is generic — or None.
+
+    Returns a list of {"href": str, "text": str} (the text as written,
+    e.g. "click here"), one per distinct link, in the order they first
+    appear — or None when the page has no <article> tag, so no claim
+    is made rather than a wrong one (same rule as the word count).
+
+    Only the links inside the <article> tag count: the nav, footer and
+    "related articles" sit outside it, so only the author's own links
+    are measured. A link whose text is only a picture (an <img> with
+    no words) has no anchor text to judge, so it is skipped, and so
+    are links with no text at all and links to nowhere (an anchor,
+    mailto:, tel: or javascript: — their text says nothing about a
+    page). A link counts whatever it points at — an internal article
+    or another site — because the wasted words are the problem, not
+    the destination. The same link written twice is listed once.
+    """
+    match = ARTICLE_RE.search(html_text or "")
+    if not match:
+        return None
+    body = match.group(1)
+    found = []
+    seen = set()
+    for attrs, inner in ANCHOR_TAG_RE.findall(body):
+        href = HREF_RE.search(attrs or "")
+        if href is None:
+            continue
+        href = (href.group(1) or "").strip()
+        if not href or href.startswith(("#", "mailto:", "tel:", "javascript:")):
+            continue
+        # The visible words: tags inside the link (a <span>, a <b>,
+        # ...) are stripped and entities unescaped, so the text reads
+        # the way a visitor sees it. A picture-only link leaves
+        # nothing behind — it is skipped, not flagged.
+        text = " ".join(html.unescape(TAG_RE.sub(" ", inner)).split())
+        if not text:
+            continue
+        normalised = text.lower().rstrip(".!?,;:…").strip()
+        if normalised not in GENERIC_ANCHOR_TEXTS:
+            continue
+        key = (href, normalised)
+        if key in seen:
+            continue
+        seen.add(key)
+        found.append({"href": href, "text": text})
+    return found
 
 
 # Title vs H1 (Day 17): the first <h1> on the page, as text.
@@ -936,6 +1012,21 @@ def check_article(client, slug):
       either. When the page has no <article> tag, no claim is made
       (same rule as the word count).
 
+    Generic anchor-text warnings (Day 26) — also warnings, not
+    failures:
+    - A link inside the article body whose visible text is generic
+      ("click here", "here", "read more", ...): Google reads anchor
+      text to understand what the linked page is about, so a
+      generic word wastes the link — and a screen reader hearing
+      the link out of context hears nothing useful either. The
+      words on the link should describe where it goes instead.
+      Only the links inside the <article> tag count, a link that
+      is only a picture has no anchor text to judge, and a page
+      with no <article> tag makes no claim (same rule as the word
+      count). The match is case- and punctuation-insensitive, so
+      "Click Here." counts too, and the same link written twice
+      is listed once.
+
     Returns a dict:
     {
       "slug": str, "url": str, "status": int|None,
@@ -948,6 +1039,8 @@ def check_article(client, slug):
       "heading_skips": [str, ...],   # skipped levels, e.g. ["H1 → H3"] (empty when none)
       "internal_links": [str, ...]|None,   # slugs of the OTHER Zavia articles linked from the article body (None when no <article> tag)
       "internal_link_count": int|None,   # how many other articles the body links to (None when no <article> tag)
+      "generic_anchor_links": [{"href": str, "text": str}, ...]|None,   # body links whose visible text is generic ("click here", "read more", ...) — None when no <article> tag
+      "generic_anchor_count": int|None,   # how many body links use generic anchor text (None when no <article> tag)
       "image_count": int|None,   # <img> tags in the <article> body (None when no <article> tag)
       "images_missing_alt": int|None,   # of those, how many have no (or empty) alt text
       "image_broken": [{"url": str, "status": int}, ...],   # body pictures that do not load
@@ -1078,6 +1171,12 @@ def check_article(client, slug):
     # then no claim is made (same rule as the word count).
     internal_links = _internal_article_links(html_text, info["url"])
     internal_link_count = len(internal_links) if internal_links is not None else None
+    # Generic anchor text (Day 26): the links in the article body
+    # that just say "click here" / "read more" / "here". None when
+    # there is no <article> tag — then no claim is made (same rule
+    # as the word count).
+    generic_anchor_links = _generic_anchor_links(html_text)
+    generic_anchor_count = len(generic_anchor_links) if generic_anchor_links is not None else None
     schema = _structured_data(html_text)
     # Noindex (Day 16): a robots/googlebot meta tag saying noindex.
     noindex_found, noindex_source = _robots_meta_noindex(html_text)
@@ -1201,6 +1300,19 @@ def check_article(client, slug):
         # — then no claim is made).
         if internal_links is not None and not internal_links:
             warnings.append("no links to other Zavia articles in the article body — add a link to a related article so readers (and Google) can find more of the site")
+        # Generic anchor text (Day 26): a link that just says "click
+        # here" or "read more" tells Google nothing about the page
+        # it points at. Only when the article body was found
+        # (generic_anchor_links is None without an <article> tag —
+        # then no claim is made). The warning shows up to 3 of the
+        # generic words, so the fix is obvious — reword the link to
+        # describe where it goes.
+        if generic_anchor_links:
+            count = len(generic_anchor_links)
+            plural = "link" if count == 1 else "links"
+            shown = ", ".join(f"\"{item['text']}\"" for item in generic_anchor_links[:3])
+            extra = f" (+{count - 3} more)" if count > 3 else ""
+            warnings.append(f"{count} {plural} in the article use generic anchor text ({shown}{extra}) — Google reads anchor text to understand the linked page; use words that describe where the link goes")
         # Structured data (Day 11): JSON-LD with an Article node.
         if not schema["jsonld_found"]:
             warnings.append("no structured data (JSON-LD) — Google cannot show rich results for this article")
@@ -1252,6 +1364,8 @@ def check_article(client, slug):
         "heading_skips": heading_skips,
         "internal_links": internal_links,
         "internal_link_count": internal_link_count,
+        "generic_anchor_links": generic_anchor_links,
+        "generic_anchor_count": generic_anchor_count,
         "image_count": image_count,
         "images_missing_alt": images_missing_alt,
         "image_broken": image_broken,
@@ -1452,7 +1566,8 @@ def check_sitemap_seo(client=None, limit=150, progress=None):
 
     Same per-article checks as check_articles (title, canonical, meta
     description, OG tags, preview image, H1 count, article word count,
-    structured data, title-vs-H1, heading structure), but the slugs come from the sitemap itself — no list to type.
+    structured data, title-vs-H1, heading structure, internal links,
+    generic anchor text), but the slugs come from the sitemap itself — no list to type.
     A weekly sweep: it catches the articles Uzair forgot to check one by one.
     catches the articles Uzair forgot to check one by one.
 
