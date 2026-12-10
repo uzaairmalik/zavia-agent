@@ -77,6 +77,7 @@ def _counts(**overrides):
         "heading_issues": 0,
         "internal_link_issues": 0,
         "anchor_text_issues": 0,
+        "placeholder_text_issues": 0,
         "total_issues": 0,
         "fail_issues": 0,
         "warn_issues": 0,

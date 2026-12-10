@@ -81,6 +81,15 @@
   failure — only the links inside the <article> tag count, a link
   that is only a picture has no anchor text to judge, and a page
   with no <article> tag makes no claim.
+  And it checks the article body for leftover draft words:
+  "lorem ipsum", "coming soon", "dummy text", "[insert ...]",
+  "TODO:" and the like — the words an author leaves behind when
+  a half-finished draft goes live by mistake. A warning, not a
+  failure — only the words inside the <article> tag count, and
+  the text inside <pre> / <code> blocks is skipped first (a code
+  sample can legitimately contain a TODO: comment or a "sample
+  text" string, so code is not judged as prose). A page with no
+  <article> tag makes no claim.
 - check_articles(slugs): same checks for several slugs at once.
 - check_sitemap_seo(): same checks for EVERY article in the sitemap
   (a weekly sweep — no slug list to type).
@@ -472,6 +481,62 @@ def _generic_anchor_links(html_text):
         seen.add(key)
         found.append({"href": href, "text": text})
     return found
+
+
+# Placeholder / leftover draft text (Day 27): the words an author
+# leaves behind when a half-finished draft goes live by mistake —
+# "lorem ipsum" filler, a "coming soon" note, a bracketed "[insert
+# ...]" or "[todo ...]" reminder, a "TODO:" or "FIXME" left in the
+# prose. A reader (and Google) meeting one of these in a published
+# article sees a page that was never finished, so it is worth
+# warning about. The markers are matched on the body text
+# lowercased, with whitespace collapsed, so "Lorem Ipsum" and
+# "COMING SOON" count too. Each marker is listed once, in the
+# order of this tuple.
+PLACEHOLDER_MARKERS = (
+    "lorem ipsum",
+    "coming soon",
+    "dummy text",
+    "sample text",
+    "placeholder text",
+    "[insert",
+    "[todo",
+    "todo:",
+    "fixme",
+)
+# Code blocks are not prose: a code sample can legitimately contain
+# a TODO: comment or a "sample text" string, so the text inside
+# <pre> / <code> blocks is removed before the markers are looked
+# for — a draft word in code is not a draft word in the article.
+PRE_BLOCK_RE = re.compile(r"<pre\b.*?</pre>", re.IGNORECASE | re.DOTALL)
+CODE_BLOCK_RE = re.compile(r"<code\b.*?</code>", re.IGNORECASE | re.DOTALL)
+
+
+def _placeholder_markers(html_text):
+    """Leftover draft words found in the article body — or None.
+
+    Returns a list of the markers (as written in
+    PLACEHOLDER_MARKERS, e.g. "lorem ipsum") found in the article
+    body, in tuple order, each listed once — or None when the page
+    has no <article> tag, so no claim is made rather than a wrong
+    one (same rule as the word count).
+
+    Only the words inside the <article> tag count: the nav, footer
+    and "related articles" sit outside it, so only the author's own
+    words are measured. The text inside <pre> / <code> blocks is
+    removed first — code samples are not prose, and a TODO: in a
+    code comment is not a leftover draft word.
+    """
+    match = ARTICLE_RE.search(html_text or "")
+    if not match:
+        return None
+    body = PRE_BLOCK_RE.sub(" ", match.group(1))
+    body = CODE_BLOCK_RE.sub(" ", body)
+    body = SCRIPT_RE.sub(" ", body)
+    body = STYLE_RE.sub(" ", body)
+    body = TAG_RE.sub(" ", body)
+    text = " ".join(html.unescape(body).split()).lower()
+    return [marker for marker in PLACEHOLDER_MARKERS if marker in text]
 
 
 # Title vs H1 (Day 17): the first <h1> on the page, as text.
@@ -1027,6 +1092,21 @@ def check_article(client, slug):
       "Click Here." counts too, and the same link written twice
       is listed once.
 
+    Placeholder-text warnings (Day 27) — also warnings, not
+    failures:
+    - Leftover draft words in the article body ("lorem ipsum",
+      "coming soon", "dummy text", "[insert ...]", "TODO:", ...):
+      a published article that still says "coming soon" reads
+      like a draft that went live by mistake — readers (and
+      Google) see a page that was never finished. The words
+      should be finished or removed instead. Only the words
+      inside the <article> tag count, and the text inside <pre> /
+      <code> blocks is skipped first — a code sample can
+      legitimately contain a TODO: comment or a "sample text"
+      string, so code is not judged as prose. A page with no
+      <article> tag makes no claim (same rule as the word
+      count).
+
     Returns a dict:
     {
       "slug": str, "url": str, "status": int|None,
@@ -1041,6 +1121,8 @@ def check_article(client, slug):
       "internal_link_count": int|None,   # how many other articles the body links to (None when no <article> tag)
       "generic_anchor_links": [{"href": str, "text": str}, ...]|None,   # body links whose visible text is generic ("click here", "read more", ...) — None when no <article> tag
       "generic_anchor_count": int|None,   # how many body links use generic anchor text (None when no <article> tag)
+      "placeholder_markers": [str, ...]|None,   # leftover draft words found in the article body ("lorem ipsum", "coming soon", "[insert", "todo:", ...) — None when no <article> tag
+      "placeholder_count": int|None,   # how many distinct draft markers were found (None when no <article> tag)
       "image_count": int|None,   # <img> tags in the <article> body (None when no <article> tag)
       "images_missing_alt": int|None,   # of those, how many have no (or empty) alt text
       "image_broken": [{"url": str, "status": int}, ...],   # body pictures that do not load
@@ -1177,6 +1259,12 @@ def check_article(client, slug):
     # as the word count).
     generic_anchor_links = _generic_anchor_links(html_text)
     generic_anchor_count = len(generic_anchor_links) if generic_anchor_links is not None else None
+    # Placeholder / leftover draft text (Day 27): "lorem ipsum",
+    # "coming soon", "[insert ...]", "TODO:" and the like in the
+    # article body. None when there is no <article> tag — then no
+    # claim is made (same rule as the word count).
+    placeholder_markers = _placeholder_markers(html_text)
+    placeholder_count = len(placeholder_markers) if placeholder_markers is not None else None
     schema = _structured_data(html_text)
     # Noindex (Day 16): a robots/googlebot meta tag saying noindex.
     noindex_found, noindex_source = _robots_meta_noindex(html_text)
@@ -1313,6 +1401,17 @@ def check_article(client, slug):
             shown = ", ".join(f"\"{item['text']}\"" for item in generic_anchor_links[:3])
             extra = f" (+{count - 3} more)" if count > 3 else ""
             warnings.append(f"{count} {plural} in the article use generic anchor text ({shown}{extra}) — Google reads anchor text to understand the linked page; use words that describe where the link goes")
+        # Placeholder / leftover draft text (Day 27): a published
+        # article that still says "lorem ipsum" or "coming soon"
+        # reads like a draft that went live by mistake. Only when
+        # the article body was found (placeholder_markers is None
+        # without an <article> tag — then no claim is made). The
+        # warning names the markers found, so the fix is obvious —
+        # finish the section or remove the leftover words.
+        if placeholder_markers:
+            count = len(placeholder_markers)
+            shown = ", ".join(f"\"{marker}\"" for marker in placeholder_markers)
+            warnings.append(f"the article contains leftover draft text ({shown}) — it reads like a draft that went live by mistake; finish the section or remove the leftover words")
         # Structured data (Day 11): JSON-LD with an Article node.
         if not schema["jsonld_found"]:
             warnings.append("no structured data (JSON-LD) — Google cannot show rich results for this article")
@@ -1366,6 +1465,8 @@ def check_article(client, slug):
         "internal_link_count": internal_link_count,
         "generic_anchor_links": generic_anchor_links,
         "generic_anchor_count": generic_anchor_count,
+        "placeholder_markers": placeholder_markers,
+        "placeholder_count": placeholder_count,
         "image_count": image_count,
         "images_missing_alt": images_missing_alt,
         "image_broken": image_broken,
@@ -1567,7 +1668,7 @@ def check_sitemap_seo(client=None, limit=150, progress=None):
     Same per-article checks as check_articles (title, canonical, meta
     description, OG tags, preview image, H1 count, article word count,
     structured data, title-vs-H1, heading structure, internal links,
-    generic anchor text), but the slugs come from the sitemap itself — no list to type.
+    generic anchor text, placeholder text), but the slugs come from the sitemap itself — no list to type.
     A weekly sweep: it catches the articles Uzair forgot to check one by one.
     catches the articles Uzair forgot to check one by one.
 

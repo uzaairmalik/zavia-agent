@@ -104,11 +104,12 @@ def main():
     # internal-links fields (other Zavia articles linked from
     # the body, added Day 24) and the generic-anchor-text fields
     # (body links that just say "click here" / "read more",
-    # added Day 26).
+    # added Day 26) and the placeholder-text fields (leftover
+    # draft words in the body, added Day 27).
     # Presence + types only — the exact H1/word values are live
     # content and change (a real article can legitimately have 2 H1s
     # or a long description; the precise logic is covered by the
-    # offline synthetic tests 8, 9, 11, 12, 14, 17, 23, 24 and 25).
+    # offline synthetic tests 8, 9, 11, 12, 14, 17, 23, 24, 25 and 26).
     try:
         if not first_slug:
             raise ZaviaError("No article slug from the sitemap to check.")
@@ -147,7 +148,11 @@ def main():
               and (one.get("generic_anchor_links") is None
                    or isinstance(one.get("generic_anchor_links"), list))
               and (one.get("generic_anchor_count") is None
-                   or isinstance(one.get("generic_anchor_count"), int)))
+                   or isinstance(one.get("generic_anchor_count"), int))
+              and (one.get("placeholder_markers") is None
+                   or isinstance(one.get("placeholder_markers"), list))
+              and (one.get("placeholder_count") is None
+                   or isinstance(one.get("placeholder_count"), int)))
         detail = (f"{one['slug']}: canonical_matches={one['canonical_matches']}, "
                   f"description {one['description_length']} chars, "
                   f"title {one['title_length']} chars, "
@@ -165,10 +170,11 @@ def main():
                   f"h2_count={one['h2_count']}, heading_skips={one['heading_skips']}, "
                   f"internal_links={one['internal_link_count']}, "
                   f"generic_anchor_text={one['generic_anchor_count']}, "
+                  f"placeholder_text={one['placeholder_count']}, "
                   f"{len(one['warnings'])} warning(s)")
     except ZaviaError as exc:
         ok, detail = False, str(exc)
-    results.append(("Single-article check reports canonical + description length + H1/word count + preview image + structured data + title length + image alt text + broken images + title vs H1 + heading structure + internal links + generic anchor text", ok, detail))
+    results.append(("Single-article check reports canonical + description length + H1/word count + preview image + structured data + title length + image alt text + broken images + title vs H1 + heading structure + internal links + generic anchor text + placeholder text", ok, detail))
 
     # 6. Every module imports (the Day 6 refactor broke cli.py + web.py
     # silently by gutting report.py, and had also deleted this guard —
@@ -1966,6 +1972,100 @@ def main():
     except Exception as exc:
         ok, detail = False, f"{type(exc).__name__}: {exc}"
     results.append(("Generic anchor-text check (offline synthetic pages)", ok, detail))
+
+    # 26. Placeholder / leftover draft-text check (Day 27 — offline
+    # synthetic pages, no network). A published article that still
+    # says "lorem ipsum" or "coming soon" reads like a draft that
+    # went live by mistake. A clean page warns about nothing; a page
+    # whose body carries "Lorem Ipsum" (capitalised — the match is
+    # case-insensitive), "coming soon" and a "[insert chart here]"
+    # note warns that it contains leftover draft text and names all
+    # three markers. A "TODO: add a better example" inside a <pre>
+    # code block is code, not prose, so it does not count — and
+    # neither does a "TODO:" inside a <code> span; but a "TODO:"
+    # written in a plain paragraph does. The same marker written
+    # twice is listed once. A page with no <article> tag makes no
+    # placeholder-text claim at all (markers None, count None, no
+    # warning). The helper itself: an empty body gives an empty
+    # list, a missing <article> tag gives None.
+    try:
+        from zavia_agent.seo import _placeholder_markers
+
+        class _FakePlaceholderClient:
+            def __init__(self, html_text):
+                self._html = html_text
+
+            def get_article(self, slug):
+                return {"slug": slug, "url": "https://zaviamagazine.dev/article/" + slug,
+                        "status": 200, "title": "Fake Article About Learning Python Fast", "html": self._html}
+
+        def _placeholder_page(body):
+            head = ("<html><head><title>Fake Article About Learning Python Fast</title>"
+                    '<link rel="canonical" href="https://zaviamagazine.dev/article/fake">'
+                    '<meta name="description" content="A fine description that is long enough to pass the fifty character minimum.">'
+                    '<meta property="og:title" content="Fake Article">'
+                    '<meta property="og:description" content="A fine description.">'
+                    '<meta property="og:image" content="https://example.com/fake.jpg">'
+                    '<meta property="og:image:alt" content="A fake picture.">'
+                    '<meta name="twitter:card" content="summary_large_image">'
+                    '<script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting",'
+                    '"headline":"Fake Article","datePublished":"2026-11-25T00:00:00Z",'
+                    '"author":{"@type":"Person","name":"Uzair Malik"},'
+                    '"image":"https://example.com/fake.jpg"}</script></head>')
+            body_html = ("<body><h1>Fake Article About Learning Python Fast</h1><article>"
+                         "<h2>First Section</h2>" + body
+                         + "<p>" + "word " * 350 + "</p></article></body></html>")
+            return head + body_html
+
+        clean = check_article(_FakePlaceholderClient(_placeholder_page(
+            '<p>A finished article. Every section is written, nothing is left to fill in. '
+            'See <a href="/article/related-one">our guide to freelancing in Pakistan</a>.</p>')), "fake")
+        drafty = check_article(_FakePlaceholderClient(_placeholder_page(
+            "<p>Lorem Ipsum dolor sit amet, consectetur adipiscing elit.</p>"
+            "<p>More on this topic coming soon.</p>"
+            "<p>[insert chart here]</p>"
+            "<p>And again: lorem ipsum, repeated.</p>"
+            "<pre>// TODO: add a better example\nprint('sample text')\n</pre>"
+            "<p>Inline code too: <code># TODO: fix this later</code> is fine.</p>")), "fake")
+        prose_todo = check_article(_FakePlaceholderClient(_placeholder_page(
+            "<p>TODO: write this section properly before publishing.</p>")), "fake")
+        no_tag_page = ("<html><head><title>Fake Article About Learning Python Fast</title>"
+                       '<link rel="canonical" href="https://zaviamagazine.dev/article/fake">'
+                       '<meta name="description" content="A fine description that is long enough to pass the fifty character minimum.">'
+                       '<meta property="og:title" content="Fake Article">'
+                       '<meta property="og:description" content="A fine description.">'
+                       '<meta property="og:image" content="https://example.com/fake.jpg">'
+                       '<meta property="og:image:alt" content="A fake picture.">'
+                       '<meta name="twitter:card" content="summary_large_image">'
+                       '<script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting",'
+                       '"headline":"Fake Article","datePublished":"2026-11-25T00:00:00Z",'
+                       '"author":{"@type":"Person","name":"Uzair Malik"},'
+                       '"image":"https://example.com/fake.jpg"}</script></head>'
+                       "<body><h1>Fake Article About Learning Python Fast</h1>"
+                       "<p>Outside the article: lorem ipsum, coming soon.</p></body></html>")
+        no_tag = check_article(_FakePlaceholderClient(no_tag_page), "fake")
+        ok = (clean["placeholder_markers"] == [] and clean["placeholder_count"] == 0
+              and not clean["warnings"]
+              and drafty["placeholder_markers"] == ["lorem ipsum", "coming soon", "[insert"]
+              and drafty["placeholder_count"] == 3
+              and any("contains leftover draft text" in w for w in drafty["warnings"])
+              and any('"lorem ipsum", "coming soon", "[insert"' in w for w in drafty["warnings"])
+              and prose_todo["placeholder_markers"] == ["todo:"]
+              and prose_todo["placeholder_count"] == 1
+              and any("contains leftover draft text" in w for w in prose_todo["warnings"])
+              and no_tag["placeholder_markers"] is None and no_tag["placeholder_count"] is None
+              and not any("leftover draft text" in w for w in no_tag["warnings"])
+              and _placeholder_markers("<article><p>clean body</p></article>") == []
+              and _placeholder_markers("<p>no article tag</p>") is None
+              and _placeholder_markers(
+                  "<article><p>FIXME: this bit is unfinished</p></article>") == ["fixme"])
+        detail = (f"clean: markers={clean['placeholder_markers']}, warnings={len(clean['warnings'])}; "
+                  f"drafty: {drafty['placeholder_markers']} (warnings={len(drafty['warnings'])}); "
+                  f"prose TODO: {prose_todo['placeholder_markers']}; "
+                  f"no <article>: markers={no_tag['placeholder_markers']}, count={no_tag['placeholder_count']}")
+    except Exception as exc:
+        ok, detail = False, f"{type(exc).__name__}: {exc}"
+    results.append(("Placeholder-text check (offline synthetic pages)", ok, detail))
 
     print("Zavia agent — smoke test (no token needed)")
     print("-" * 55)
