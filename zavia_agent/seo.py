@@ -90,6 +90,13 @@
   sample can legitimately contain a TODO: comment or a "sample
   text" string, so code is not judged as prose). A page with no
   <article> tag makes no claim.
+  And it checks the article body for paragraphs that run on too
+  long: a paragraph over 150 words is a wall of text — hard to
+  read on a phone and hard to scan, so readers (and Google) skim
+  past it. A warning, not a failure — only the <p> tags inside
+  the <article> tag count, and the text inside <pre> / <code>
+  blocks is skipped first (code samples are not prose). A page
+  with no <article> tag makes no claim.
 - check_articles(slugs): same checks for several slugs at once.
 - check_sitemap_seo(): same checks for EVERY article in the sitemap
   (a weekly sweep — no slug list to type).
@@ -537,6 +544,53 @@ def _placeholder_markers(html_text):
     body = TAG_RE.sub(" ", body)
     text = " ".join(html.unescape(body).split()).lower()
     return [marker for marker in PLACEHOLDER_MARKERS if marker in text]
+
+
+# Readability (Day 28): paragraphs that run on too long. A
+# paragraph of 150+ words is a wall of text inside the article —
+# hard to read on a phone and hard to scan, so readers (and
+# Google) skim past it instead of reading it. Short paragraphs
+# are the fix: break the long one into two or three, one idea per
+# paragraph. The threshold is deliberately generous — a normal
+# paragraph is 50-100 words — so only a real wall of text warns.
+LONG_PARAGRAPH_WORDS = 150
+PARAGRAPH_RE = re.compile(r"<p\b[^>]*>(.*?)</p>", re.IGNORECASE | re.DOTALL)
+
+
+def _long_paragraphs(html_text):
+    """Paragraphs in the article body over LONG_PARAGRAPH_WORDS words — or None.
+
+    Returns a list of {"index": int, "words": int} (the paragraph's
+    position among the article's paragraphs, 1-based, and its word
+    count), longest first — or None when the page has no <article>
+    tag, so no claim is made rather than a wrong one (same rule as
+    the word count).
+
+    Only the <p> tags inside the <article> tag count: the nav,
+    footer and "related articles" sit outside it, so only the
+    author's own paragraphs are measured. The text inside <pre> /
+    <code> blocks is removed first — code samples are not prose,
+    and a <p> string inside code is not a paragraph (same rule as
+    the placeholder check). Tags inside a paragraph (a link, a
+    <b>, ...) are stripped and entities unescaped, so the count
+    reads the way a visitor sees it. A paragraph of exactly
+    LONG_PARAGRAPH_WORDS words is fine — only a longer one warns.
+    """
+    match = ARTICLE_RE.search(html_text or "")
+    if not match:
+        return None
+    body = PRE_BLOCK_RE.sub(" ", match.group(1))
+    body = CODE_BLOCK_RE.sub(" ", body)
+    body = SCRIPT_RE.sub(" ", body)
+    body = STYLE_RE.sub(" ", body)
+    long_paras = []
+    for index, raw in enumerate(PARAGRAPH_RE.findall(body), 1):
+        words = len([word for word in html.unescape(TAG_RE.sub(" ", raw)).split() if word.strip()])
+        if words > LONG_PARAGRAPH_WORDS:
+            long_paras.append({"index": index, "words": words})
+    # Longest first — the worst paragraph is the one to fix first.
+    long_paras.sort(key=lambda item: -item["words"])
+    return long_paras
 
 
 # Title vs H1 (Day 17): the first <h1> on the page, as text.
@@ -1107,6 +1161,18 @@ def check_article(client, slug):
       <article> tag makes no claim (same rule as the word
       count).
 
+    Readability warnings (Day 28) — also warnings, not
+    failures:
+    - A paragraph in the article body over 150 words: a wall of
+      text that is hard to read on a phone and hard to scan, so
+      readers (and Google) skim past it instead of reading it.
+      The fix is breaking the long paragraph into two or three
+      shorter ones, one idea per paragraph. Only the <p> tags
+      inside the <article> tag count, and the text inside <pre> /
+      <code> blocks is skipped first (code samples are not
+      prose). A page with no <article> tag makes no claim (same
+      rule as the word count).
+
     Returns a dict:
     {
       "slug": str, "url": str, "status": int|None,
@@ -1123,6 +1189,8 @@ def check_article(client, slug):
       "generic_anchor_count": int|None,   # how many body links use generic anchor text (None when no <article> tag)
       "placeholder_markers": [str, ...]|None,   # leftover draft words found in the article body ("lorem ipsum", "coming soon", "[insert", "todo:", ...) — None when no <article> tag
       "placeholder_count": int|None,   # how many distinct draft markers were found (None when no <article> tag)
+      "long_paragraphs": [{"index": int, "words": int}, ...]|None,   # paragraphs in the article body over 150 words (position among the article's paragraphs, 1-based, and word count), longest first — None when no <article> tag
+      "long_paragraph_count": int|None,   # how many paragraphs run on too long (None when no <article> tag)
       "image_count": int|None,   # <img> tags in the <article> body (None when no <article> tag)
       "images_missing_alt": int|None,   # of those, how many have no (or empty) alt text
       "image_broken": [{"url": str, "status": int}, ...],   # body pictures that do not load
@@ -1265,6 +1333,11 @@ def check_article(client, slug):
     # claim is made (same rule as the word count).
     placeholder_markers = _placeholder_markers(html_text)
     placeholder_count = len(placeholder_markers) if placeholder_markers is not None else None
+    # Readability (Day 28): paragraphs in the article body that
+    # run on too long. None when there is no <article> tag — then
+    # no claim is made (same rule as the word count).
+    long_paragraphs = _long_paragraphs(html_text)
+    long_paragraph_count = len(long_paragraphs) if long_paragraphs is not None else None
     schema = _structured_data(html_text)
     # Noindex (Day 16): a robots/googlebot meta tag saying noindex.
     noindex_found, noindex_source = _robots_meta_noindex(html_text)
@@ -1412,6 +1485,19 @@ def check_article(client, slug):
             count = len(placeholder_markers)
             shown = ", ".join(f"\"{marker}\"" for marker in placeholder_markers)
             warnings.append(f"the article contains leftover draft text ({shown}) — it reads like a draft that went live by mistake; finish the section or remove the leftover words")
+        # Readability (Day 28): a paragraph over 150 words is a
+        # wall of text — hard to read on a phone and hard to scan.
+        # Only when the article body was found (long_paragraphs is
+        # None without an <article> tag — then no claim is made).
+        # The warning names the longest paragraphs and their word
+        # counts, so the fix is obvious — break the long paragraph
+        # into two or three shorter ones.
+        if long_paragraphs:
+            count = len(long_paragraphs)
+            plural = "paragraph" if count == 1 else "paragraphs"
+            shown = ", ".join(f"paragraph {item['index']} ({item['words']} words)" for item in long_paragraphs[:3])
+            extra = f" (+{count - 3} more)" if count > 3 else ""
+            warnings.append(f"{count} {plural} in the article are very long ({shown}{extra}) — long paragraphs are hard to read on a phone; break them into shorter ones so readers (and Google) can scan the article")
         # Structured data (Day 11): JSON-LD with an Article node.
         if not schema["jsonld_found"]:
             warnings.append("no structured data (JSON-LD) — Google cannot show rich results for this article")
@@ -1467,6 +1553,8 @@ def check_article(client, slug):
         "generic_anchor_count": generic_anchor_count,
         "placeholder_markers": placeholder_markers,
         "placeholder_count": placeholder_count,
+        "long_paragraphs": long_paragraphs,
+        "long_paragraph_count": long_paragraph_count,
         "image_count": image_count,
         "images_missing_alt": images_missing_alt,
         "image_broken": image_broken,
@@ -1573,6 +1661,7 @@ def _failed_result(slug, exc):
         "title_found": False, "title_length": 0,
         "h1_text": "", "title_matches_h1": True,
         "h2_count": None, "heading_levels": None, "heading_skips": [],
+        "long_paragraphs": None, "long_paragraph_count": None,
         "image_count": None, "images_missing_alt": None,
         "image_broken": [], "image_unchecked": [],
         "images_checked": 0, "images_skipped": 0,
@@ -1668,7 +1757,7 @@ def check_sitemap_seo(client=None, limit=150, progress=None):
     Same per-article checks as check_articles (title, canonical, meta
     description, OG tags, preview image, H1 count, article word count,
     structured data, title-vs-H1, heading structure, internal links,
-    generic anchor text, placeholder text), but the slugs come from the sitemap itself — no list to type.
+    generic anchor text, placeholder text, long paragraphs), but the slugs come from the sitemap itself — no list to type.
     A weekly sweep: it catches the articles Uzair forgot to check one by one.
     catches the articles Uzair forgot to check one by one.
 

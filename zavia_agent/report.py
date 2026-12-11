@@ -11,7 +11,7 @@ Mon/Wed/Fri; this module is Zavia's version of it:
   broken links, per-article title/canonical/meta-description/OG/
   preview-image/H1/word-count/structured-data/title-length/
   image-alt-text/broken-image/noindex/title-vs-H1/heading-structure/
-  internal-links/generic-anchor-text/placeholder-text checks, per-page title/meta-
+  internal-links/generic-anchor-text/placeholder-text/long-paragraphs checks, per-page title/meta-
   description/H1/canonical/noindex/title-vs-H1 checks for every NON-article URL in the
   sitemap, plus the junk-article finder) and returns one
   structured result.
@@ -75,6 +75,7 @@ LOWER_IS_BETTER = (
     "internal_link_issues",
     "anchor_text_issues",
     "placeholder_text_issues",
+    "readability_issues",
     "page_issues",
     "pages_failed",
     "pages_warned",
@@ -119,7 +120,7 @@ def run_audit(client=None, link_sample=10):
                  structured_data_issues, title_issues, image_alt_issues,
                  broken_image_issues, noindex_issues, title_h1_issues,
                  heading_issues, internal_link_issues, anchor_text_issues,
-                 placeholder_text_issues,
+                 placeholder_text_issues, readability_issues,
                  total_issues, fail_issues, warn_issues},
       "issues": [issue dict, ...],   # fails first, then warnings
       "checks": {"sitemap": str, "articles": str, "pages": str, "junk": str},
@@ -397,6 +398,27 @@ def run_audit(client=None, link_sample=10):
                 f"article:{slug}:placeholder-text", "warn", "placeholder-text", slug,
                 f"Article '{slug}' contains leftover draft text ({shown}) — it reads like a draft that went live by mistake; finish the section or remove the leftover words.",
             ))
+        # Readability (Day 28): paragraphs in the article body that
+        # run on too long (over 150 words) — a wall of text that is
+        # hard to read on a phone and hard to scan. A warning, not
+        # a failure: the article loads, it just asks more of the
+        # reader than it should. One issue per article, so breaking
+        # the long paragraphs up shows as "improved" next run. Only
+        # when the article body was found — a page with no
+        # <article> tag makes no readability claim
+        # (long_paragraphs is None). The issue names the longest
+        # paragraphs, so the fix is obvious.
+        long_paragraphs = result.get("long_paragraphs") or []
+        if long_paragraphs:
+            shown = ", ".join(
+                f"paragraph {item['index']} ({item['words']} words)"
+                for item in long_paragraphs[:3])
+            extra = (f" (+{len(long_paragraphs) - 3} more)"
+                     if len(long_paragraphs) > 3 else "")
+            issues.append(_issue(
+                f"article:{slug}:long-paragraphs", "warn", "long-paragraphs", slug,
+                f"Article '{slug}' has {len(long_paragraphs)} paragraph(s) that run on too long ({shown}{extra}) — long paragraphs are hard to read on a phone; break them into shorter ones so readers (and Google) can scan the article.",
+            ))
     # Non-article pages (Day 15): tools, games, guides, Quran pages
     # and the homepage — the pages the article checks never see. A
     # 404, a missing title or a missing canonical is a FAIL (the page
@@ -601,6 +623,10 @@ def run_audit(client=None, link_sample=10):
                 1 for i in issues
                 if i["kind"] == "placeholder-text"
             ),
+            "readability_issues": sum(
+                1 for i in issues
+                if i["kind"] == "long-paragraphs"
+            ),
             "page_issues": sum(
                 1 for i in issues
                 if i["kind"].startswith("page-")
@@ -753,6 +779,7 @@ def _count_rows(audit):
         ("Articles that link to no other Zavia article in the body (a dead end — readers and Google get no path onward; add a link to a related article)", counts["internal_link_issues"]),
         ("Articles with links that use generic anchor text (\"click here\", \"read more\" — Google reads anchor text to understand the linked page; use words that describe where the link goes)", counts["anchor_text_issues"]),
         ("Articles with leftover draft text in the body (\"lorem ipsum\", \"coming soon\", \"[insert ...]\", \"TODO:\" — a published article that still carries these reads like a draft that went live by mistake)", counts["placeholder_text_issues"]),
+        ("Articles with paragraphs that run on too long (over 150 words in one paragraph — a wall of text that is hard to read on a phone; break them into shorter ones so readers and Google can scan the article)", counts["readability_issues"]),
         ("Non-article pages checked (title, meta description, H1 count, canonical)", counts["pages_checked"]),
         ("Non-article pages failed (404 / no title / no canonical)", counts["pages_failed"]),
         ("Non-article pages with warnings (missing or odd-length description, wrong H1 count, canonical pointing elsewhere)", counts["pages_warned"]),

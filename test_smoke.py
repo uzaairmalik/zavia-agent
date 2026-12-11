@@ -105,7 +105,9 @@ def main():
     # the body, added Day 24) and the generic-anchor-text fields
     # (body links that just say "click here" / "read more",
     # added Day 26) and the placeholder-text fields (leftover
-    # draft words in the body, added Day 27).
+    # draft words in the body, added Day 27) and the
+    # long-paragraph fields (paragraphs over 150 words in the
+    # body, added Day 28).
     # Presence + types only — the exact H1/word values are live
     # content and change (a real article can legitimately have 2 H1s
     # or a long description; the precise logic is covered by the
@@ -152,7 +154,11 @@ def main():
               and (one.get("placeholder_markers") is None
                    or isinstance(one.get("placeholder_markers"), list))
               and (one.get("placeholder_count") is None
-                   or isinstance(one.get("placeholder_count"), int)))
+                   or isinstance(one.get("placeholder_count"), int))
+              and (one.get("long_paragraphs") is None
+                   or isinstance(one.get("long_paragraphs"), list))
+              and (one.get("long_paragraph_count") is None
+                   or isinstance(one.get("long_paragraph_count"), int)))
         detail = (f"{one['slug']}: canonical_matches={one['canonical_matches']}, "
                   f"description {one['description_length']} chars, "
                   f"title {one['title_length']} chars, "
@@ -171,10 +177,11 @@ def main():
                   f"internal_links={one['internal_link_count']}, "
                   f"generic_anchor_text={one['generic_anchor_count']}, "
                   f"placeholder_text={one['placeholder_count']}, "
+                  f"long_paragraphs={one['long_paragraph_count']}, "
                   f"{len(one['warnings'])} warning(s)")
     except ZaviaError as exc:
         ok, detail = False, str(exc)
-    results.append(("Single-article check reports canonical + description length + H1/word count + preview image + structured data + title length + image alt text + broken images + title vs H1 + heading structure + internal links + generic anchor text + placeholder text", ok, detail))
+    results.append(("Single-article check reports canonical + description length + H1/word count + preview image + structured data + title length + image alt text + broken images + title vs H1 + heading structure + internal links + generic anchor text + placeholder text + long paragraphs", ok, detail))
 
     # 6. Every module imports (the Day 6 refactor broke cli.py + web.py
     # silently by gutting report.py, and had also deleted this guard —
@@ -226,7 +233,13 @@ def main():
                 return {"slug": slug, "url": "https://zaviamagazine.dev/article/" + slug,
                         "status": 200, "title": "Fake Article About Learning Python Fast", "html": self._html}
 
-        long_body = '<a href="/article/related-one">word</a> ' + "word " * 349
+        # The body words are split into short paragraphs (at most
+        # 100 words each) — one 350-word paragraph would trip the
+        # long-paragraph check (Day 28), and a real article is
+        # written in short paragraphs too. Word count unchanged.
+        long_body = ('<a href="/article/related-one">word</a> ' + "word " * 99
+                     + "</p><p>" + "word " * 100 + "</p><p>" + "word " * 100
+                     + "</p><p>" + "word " * 50)
         long_page = ("<html><head><title>Fake Article</title>"
                      '<link rel="canonical" href="https://zaviamagazine.dev/article/fake">'
                      '<meta name="description" content="A fine description that is long enough to pass the fifty character minimum.">'
@@ -317,7 +330,10 @@ def main():
                      '"headline":"Fake Article","datePublished":"2026-11-25T00:00:00Z",'
                      '"author":{"@type":"Person","name":"Uzair Malik"},'
                      '"image":"https://example.com/fake.jpg"}</script>')
-            return head + "</head><body><h1>Fake Article</h1><article><h2>A Section</h2><p><a href=\"/article/related-one\">word</a> " + "word " * 349 + "</p></article></body></html>"
+            # Short paragraphs (at most 100 words each) — one
+            # 350-word paragraph would trip the long-paragraph
+            # check (Day 28). Word count unchanged.
+            return head + "</head><body><h1>Fake Article</h1><article><h2>A Section</h2><p><a href=\"/article/related-one\">word</a> " + "word " * 99 + "</p><p>" + "word " * 100 + "</p><p>" + "word " * 100 + "</p><p>" + "word " * 50 + "</p></article></body></html>"
 
         good_img = "https://example.com/good.jpg"
         bad_img = "https://example.com/broken.jpg"
@@ -447,7 +463,10 @@ def main():
                     '<meta name="twitter:card" content="summary_large_image">')
             if jsonld is not None:
                 head += '<script type="application/ld+json">' + jsonld + "</script>"
-            return head + "</head><body><h1>Fake Article</h1><article><h2>A Section</h2><p><a href=\"/article/related-one\">word</a> " + "word " * 349 + "</p></article></body></html>"
+            # Short paragraphs (at most 100 words each) — one
+            # 350-word paragraph would trip the long-paragraph
+            # check (Day 28). Word count unchanged.
+            return head + "</head><body><h1>Fake Article</h1><article><h2>A Section</h2><p><a href=\"/article/related-one\">word</a> " + "word " * 99 + "</p><p>" + "word " * 100 + "</p><p>" + "word " * 100 + "</p><p>" + "word " * 50 + "</p></article></body></html>"
 
         good_jsonld = ('{"@context":"https://schema.org","@type":"BlogPosting",'
                        '"headline":"Fake Article","datePublished":"2026-11-25T00:00:00Z",'
@@ -513,7 +532,10 @@ def main():
                     '"headline":"Fake Article","datePublished":"2026-11-25T00:00:00Z",'
                     '"author":{"@type":"Person","name":"Uzair Malik"},'
                     '"image":"https://example.com/fake.jpg"}</script></head>')
-            body = ("<body><h1>" + title + "</h1><article><h2>A Section</h2><p><a href=\"/article/related-one\">word</a> " + "word " * 349 + "</p>"
+            # Short paragraphs (at most 100 words each) — one
+            # 350-word paragraph would trip the long-paragraph
+            # check (Day 28). Word count unchanged.
+            body = ("<body><h1>" + title + "</h1><article><h2>A Section</h2><p><a href=\"/article/related-one\">word</a> " + "word " * 99 + "</p><p>" + "word " * 100 + "</p><p>" + "word " * 100 + "</p><p>" + "word " * 50 + "</p>"
                     + images + "</article></body></html>")
             return head + body
 
@@ -693,7 +715,10 @@ def main():
                     '"headline":"Fake Article","datePublished":"2026-11-25T00:00:00Z",'
                     '"author":{"@type":"Person","name":"Uzair Malik"},'
                     '"image":"https://example.com/og.jpg"}</script></head>')
-            body = ("<body><h1>Fake Article</h1><article><h2>A Section</h2><p><a href=\"/article/related-one\">word</a> " + "word " * 349 + "</p>"
+            # Short paragraphs (at most 100 words each) — one
+            # 350-word paragraph would trip the long-paragraph
+            # check (Day 28). Word count unchanged.
+            body = ("<body><h1>Fake Article</h1><article><h2>A Section</h2><p><a href=\"/article/related-one\">word</a> " + "word " * 99 + "</p><p>" + "word " * 100 + "</p><p>" + "word " * 100 + "</p><p>" + "word " * 50 + "</p>"
                     + images + "</article></body></html>")
             return head + body
 
@@ -917,7 +942,10 @@ def main():
                     '"image":"https://example.com/fake.jpg"}</script>')
             if robots_meta:
                 head += robots_meta
-            return head + "</head><body><h1>Fake Article</h1><article><h2>A Section</h2><p><a href=\"/article/related-one\">word</a> " + "word " * 349 + "</p></article></body></html>"
+            # Short paragraphs (at most 100 words each) — one
+            # 350-word paragraph would trip the long-paragraph
+            # check (Day 28). Word count unchanged.
+            return head + "</head><body><h1>Fake Article</h1><article><h2>A Section</h2><p><a href=\"/article/related-one\">word</a> " + "word " * 99 + "</p><p>" + "word " * 100 + "</p><p>" + "word " * 100 + "</p><p>" + "word " * 50 + "</p></article></body></html>"
 
         robots_noindex = check_article(
             _FakeNoindexArticleClient(_noindex_page('<meta name="robots" content="noindex, follow">')), "fake")
@@ -1034,7 +1062,10 @@ def main():
             body = "<body>"
             if h1 is not None:
                 body += "<h1>" + h1 + "</h1>"
-            return head + body + "<article><h2>A Section</h2><p><a href=\"/article/related-one\">word</a> " + "word " * 349 + "</p></article></body></html>"
+            # Short paragraphs (at most 100 words each) — one
+            # 350-word paragraph would trip the long-paragraph
+            # check (Day 28). Word count unchanged.
+            return head + body + "<article><h2>A Section</h2><p><a href=\"/article/related-one\">word</a> " + "word " * 99 + "</p><p>" + "word " * 100 + "</p><p>" + "word " * 100 + "</p><p>" + "word " * 50 + "</p></article></body></html>"
 
         # Title carries the site suffix, H1 does not — same thing.
         matching = check_article(_FakeH1Client(
@@ -1734,8 +1765,25 @@ def main():
                     '"headline":"Fake Article","datePublished":"2026-11-25T00:00:00Z",'
                     '"author":{"@type":"Person","name":"Uzair Malik"},'
                     '"image":"https://example.com/fake.jpg"}</script></head>')
+            # The body words are split into short paragraphs (at
+            # most 100 words each) — one long paragraph would trip
+            # the long-paragraph check (Day 28), and a real article
+            # is written in short paragraphs too. Word count
+            # unchanged (the first paragraph starts with the link
+            # word, then the rest of the words follow).
+            paras = []
+            left = words
+            first_para = True
+            while left > 0:
+                take = min(100, left)
+                if first_para:
+                    paras.append('<p><a href="/article/related-one">word</a> ' + "word " * (take - 1) + "</p>")
+                    first_para = False
+                else:
+                    paras.append("<p>" + "word " * take + "</p>")
+                left -= take
             body = ("<body><h1>Fake Article About Learning Python Fast</h1><article>"
-                    + headings + "<p><a href=\"/article/related-one\">word</a> " + "word " * (words - 1) + "</p></article></body></html>")
+                    + headings + "".join(paras) + "</article></body></html>")
             return head + body
 
         good = check_article(_FakeHeadClient(
@@ -1826,7 +1874,7 @@ def main():
                     '"image":"https://example.com/fake.jpg"}</script></head>')
             body = ("<body><h1>Fake Article About Learning Python Fast</h1><article>"
                     "<h2>First Section</h2>" + body_links
-                    + "<p>" + "word " * 350 + "</p></article></body></html>")
+                    + "<p>" + "word " * 100 + "</p><p>" + "word " * 100 + "</p><p>" + "word " * 100 + "</p><p>" + "word " * 50 + "</p></article></body></html>")
             return head + body
 
         linked = check_article(_FakeLinkClient(_link_page(
@@ -1922,7 +1970,7 @@ def main():
                     '"image":"https://example.com/fake.jpg"}</script></head>')
             body = ("<body><h1>Fake Article About Learning Python Fast</h1><article>"
                     "<h2>First Section</h2>" + body_links
-                    + "<p>" + "word " * 350 + "</p></article></body></html>")
+                    + "<p>" + "word " * 100 + "</p><p>" + "word " * 100 + "</p><p>" + "word " * 100 + "</p><p>" + "word " * 50 + "</p></article></body></html>")
             return head + body
 
         good = check_article(_FakeAnchorClient(_anchor_page(
@@ -2014,7 +2062,7 @@ def main():
                     '"image":"https://example.com/fake.jpg"}</script></head>')
             body_html = ("<body><h1>Fake Article About Learning Python Fast</h1><article>"
                          "<h2>First Section</h2>" + body
-                         + "<p>" + "word " * 350 + "</p></article></body></html>")
+                         + "<p>" + "word " * 100 + "</p><p>" + "word " * 100 + "</p><p>" + "word " * 100 + "</p><p>" + "word " * 50 + "</p></article></body></html>")
             return head + body_html
 
         clean = check_article(_FakePlaceholderClient(_placeholder_page(
@@ -2066,6 +2114,107 @@ def main():
     except Exception as exc:
         ok, detail = False, f"{type(exc).__name__}: {exc}"
     results.append(("Placeholder-text check (offline synthetic pages)", ok, detail))
+
+    # 27. Long-paragraph (readability) check (Day 28 — offline
+    # synthetic pages, no network). A paragraph over 150 words is
+    # a wall of text — hard to read on a phone and hard to scan.
+    # A page whose paragraphs are all short (80 words each) warns
+    # about nothing; a page with a 180-word paragraph and a
+    # 210-word one warns that 2 paragraphs are very long and names
+    # them longest first (paragraph 3, 210 words, then paragraph
+    # 1, 180 words); a paragraph of exactly 150 words is fine —
+    # only a longer one warns. A fake 200-word paragraph inside a
+    # <pre> code block is code, not prose, so it does not count.
+    # A page with no <article> tag makes no readability claim at
+    # all (paragraphs None, count None, no warning). The helper
+    # itself: no long paragraph gives an empty list, a missing
+    # <article> tag gives None.
+    try:
+        from zavia_agent.seo import _long_paragraphs
+
+        class _FakeReadClient:
+            def __init__(self, html_text):
+                self._html = html_text
+
+            def get_article(self, slug):
+                return {"slug": slug, "url": "https://zaviamagazine.dev/article/" + slug,
+                        "status": 200, "title": "Fake Article About Learning Python Fast", "html": self._html}
+
+        def _read_page(paras):
+            head = ("<html><head><title>Fake Article About Learning Python Fast</title>"
+                    '<link rel="canonical" href="https://zaviamagazine.dev/article/fake">'
+                    '<meta name="description" content="A fine description that is long enough to pass the fifty character minimum.">'
+                    '<meta property="og:title" content="Fake Article">'
+                    '<meta property="og:description" content="A fine description.">'
+                    '<meta property="og:image" content="https://example.com/fake.jpg">'
+                    '<meta property="og:image:alt" content="A fake picture.">'
+                    '<meta name="twitter:card" content="summary_large_image">'
+                    '<script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting",'
+                    '"headline":"Fake Article","datePublished":"2026-11-25T00:00:00Z",'
+                    '"author":{"@type":"Person","name":"Uzair Malik"},'
+                    '"image":"https://example.com/fake.jpg"}</script></head>')
+            return head + ("<body><h1>Fake Article About Learning Python Fast</h1><article>"
+                           "<h2>First Section</h2>" + paras + "</article></body></html>")
+
+        def _short_paras(words_each=80, count=4):
+            # Short paragraphs (80 words each), the first starting
+            # with a link to another article — so the page is long
+            # enough not to be thin content, and links onward.
+            paras = ('<p><a href="/article/related-one">word</a> ' + "word " * (words_each - 1) + "</p>")
+            for _ in range(count - 1):
+                paras += "<p>" + "word " * words_each + "</p>"
+            return paras
+
+        good = check_article(_FakeReadClient(_read_page(_short_paras())), "fake")
+        wall = check_article(_FakeReadClient(_read_page(
+            '<p><a href="/article/related-one">word</a> ' + "word " * 179 + "</p>"
+            + "<p>" + "word " * 100 + "</p>"
+            + "<p>" + "word " * 210 + "</p>")), "fake")
+        exact = check_article(_FakeReadClient(_read_page(
+            '<p><a href="/article/related-one">word</a> ' + "word " * 149 + "</p>"
+            + "<p>" + "word " * 100 + "</p>"
+            + "<p>" + "word " * 100 + "</p>")), "fake")
+        code_page = check_article(_FakeReadClient(_read_page(
+            _short_paras()
+            + "<pre><p>" + "word " * 200 + "</p></pre>")), "fake")
+        no_tag_page = ("<html><head><title>Fake Article About Learning Python Fast</title>"
+                       '<link rel="canonical" href="https://zaviamagazine.dev/article/fake">'
+                       '<meta name="description" content="A fine description that is long enough to pass the fifty character minimum.">'
+                       '<meta property="og:title" content="Fake Article">'
+                       '<meta property="og:description" content="A fine description.">'
+                       '<meta property="og:image" content="https://example.com/fake.jpg">'
+                       '<meta property="og:image:alt" content="A fake picture.">'
+                       '<meta name="twitter:card" content="summary_large_image">'
+                       '<script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting",'
+                       '"headline":"Fake Article","datePublished":"2026-11-25T00:00:00Z",'
+                       '"author":{"@type":"Person","name":"Uzair Malik"},'
+                       '"image":"https://example.com/fake.jpg"}</script></head>'
+                       "<body><h1>Fake Article About Learning Python Fast</h1>"
+                       "<p>" + "word " * 200 + "</p></body></html>")
+        no_tag = check_article(_FakeReadClient(no_tag_page), "fake")
+        ok = (good["long_paragraphs"] == [] and good["long_paragraph_count"] == 0
+              and not good["warnings"]
+              and wall["long_paragraphs"] == [{"index": 3, "words": 210}, {"index": 1, "words": 180}]
+              and wall["long_paragraph_count"] == 2
+              and any("2 paragraphs in the article are very long" in w for w in wall["warnings"])
+              and any("paragraph 3 (210 words), paragraph 1 (180 words)" in w for w in wall["warnings"])
+              and exact["long_paragraphs"] == [] and exact["long_paragraph_count"] == 0
+              and not any("very long" in w for w in exact["warnings"])
+              and code_page["long_paragraphs"] == [] and code_page["long_paragraph_count"] == 0
+              and not any("very long" in w for w in code_page["warnings"])
+              and no_tag["long_paragraphs"] is None and no_tag["long_paragraph_count"] is None
+              and not any("very long" in w for w in no_tag["warnings"])
+              and _long_paragraphs("<article><p>" + "word " * 151 + "</p><p>" + "word " * 100 + "</p></article>") == [{"index": 1, "words": 151}]
+              and _long_paragraphs("<article><p>short paragraph</p></article>") == []
+              and _long_paragraphs("<p>no article tag</p>") is None)
+        detail = (f"good: long={good['long_paragraph_count']}, warnings={len(good['warnings'])}; "
+                  f"wall: {wall['long_paragraphs']} (warnings={len(wall['warnings'])}); "
+                  f"exactly 150: long={exact['long_paragraph_count']}; "
+                  f"code block: long={code_page['long_paragraph_count']}; "
+                  f"no <article>: long={no_tag['long_paragraphs']}, count={no_tag['long_paragraph_count']}")
+    except Exception as exc:
+        ok, detail = False, f"{type(exc).__name__}: {exc}"
+    results.append(("Long-paragraph (readability) check (offline synthetic pages)", ok, detail))
 
     print("Zavia agent — smoke test (no token needed)")
     print("-" * 55)
