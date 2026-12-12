@@ -2274,6 +2274,123 @@ def main():
         ok, detail = False, f"{type(exc).__name__}: {exc}"
     results.append(("URL-quality check (offline synthetic sitemap)", ok, detail))
 
+    # 29. Oversized in-body image check (Day 30 — offline synthetic
+    # pages + a fake session, no network). A picture in the article
+    # body over 200 KB makes the page slow on a phone, and Google
+    # ranks fast pages higher. The weight comes from the
+    # Content-Length header of the same headers-only fetch the
+    # broken-image check makes. A page whose pictures are light
+    # (100 KB) warns about nothing; a page with a 400 KB picture
+    # and a 300 KB one warns that 2 images are very heavy and
+    # names them heaviest first; a picture of exactly 200 KB is
+    # fine — only a heavier one warns. A picture whose reply has
+    # no Content-Length header has an unknown size, so it is not
+    # judged; a broken (404) picture is broken, not oversized,
+    # even when its reply claims a huge size. A fake client with
+    # no session makes no size claim at all.
+    try:
+        from zavia_agent.seo import MAX_IMAGE_BYTES, _check_image_urls
+
+        class _FakeSizeResp:
+            def __init__(self, status, size=None):
+                self.status_code = status
+                # size None = no Content-Length header at all (a
+                # chunked reply) — the weight is then unknown.
+                self.headers = {} if size is None else {"Content-Length": str(size)}
+
+            def close(self):
+                pass
+
+        class _FakeSizeSession:
+            def __init__(self, answers):
+                self._answers = answers
+
+            def get(self, url, timeout=None, stream=False):
+                status, size = self._answers.get(url, (404, None))
+                return _FakeSizeResp(status, size)
+
+        class _FakeSizeClient:
+            def __init__(self, html_text, answers):
+                self._html = html_text
+                self.session = _FakeSizeSession(answers)
+
+            def get_article(self, slug):
+                return {"slug": slug, "url": "https://zaviamagazine.dev/article/" + slug,
+                        "status": 200, "title": "Fake Article About Learning Python Fast", "html": self._html}
+
+        def _size_page(images):
+            head = ("<html><head><title>Fake Article About Learning Python Fast</title>"
+                    '<link rel="canonical" href="https://zaviamagazine.dev/article/fake">'
+                    '<meta name="description" content="A fine description that is long enough to pass the fifty character minimum.">'
+                    '<meta property="og:title" content="Fake Article">'
+                    '<meta property="og:description" content="A fine description.">'
+                    '<meta property="og:image" content="https://example.com/og.jpg">'
+                    '<meta property="og:image:alt" content="A fake picture.">'
+                    '<meta name="twitter:card" content="summary_large_image">'
+                    '<script type="application/ld+json">{"@context":"https://schema.org","@type":"BlogPosting",'
+                    '"headline":"Fake Article","datePublished":"2026-11-25T00:00:00Z",'
+                    '"author":{"@type":"Person","name":"Uzair Malik"},'
+                    '"image":"https://example.com/og.jpg"}</script></head>')
+            # Short paragraphs (at most 100 words each) — one
+            # 350-word paragraph would trip the long-paragraph
+            # check (Day 28). Word count unchanged.
+            body = ("<body><h1>Fake Article About Learning Python Fast</h1><article><h2>First Section</h2>"
+                    "<p><a href=\"/article/related-one\">word</a> " + "word " * 99 + "</p>"
+                    "<p>" + "word " * 100 + "</p><p>" + "word " * 100 + "</p><p>" + "word " * 50 + "</p>"
+                    + images + "</article></body></html>")
+            return head + body
+
+        light_pic = "https://example.com/light.jpg"
+        heavy_pic = "https://example.com/heavy.jpg"
+        heavier_pic = "https://example.com/heavier.jpg"
+        exact_pic = "https://example.com/exact.jpg"
+        unknown_pic = "https://example.com/unknown.jpg"
+        gone_pic = "https://example.com/gone.jpg"
+        answers = {"https://example.com/og.jpg": (200, 80 * 1024),
+                   light_pic: (200, 100 * 1024),
+                   heavy_pic: (200, 300 * 1024),
+                   heavier_pic: (200, 400 * 1024),
+                   exact_pic: (200, MAX_IMAGE_BYTES),
+                   unknown_pic: (200, None),
+                   gone_pic: (404, 900 * 1024)}
+        light = check_article(_FakeSizeClient(
+            _size_page(f'<img src="{light_pic}" alt="A light picture.">'), answers), "fake")
+        heavy = check_article(_FakeSizeClient(
+            _size_page(f'<img src="{heavy_pic}" alt="A heavy picture.">'
+                       f'<img src="{heavier_pic}" alt="A heavier picture.">'
+                       f'<img src="{light_pic}" alt="A light picture.">'), answers), "fake")
+        exact = check_article(_FakeSizeClient(
+            _size_page(f'<img src="{exact_pic}" alt="Exactly at the limit.">'), answers), "fake")
+        unknown = check_article(_FakeSizeClient(
+            _size_page(f'<img src="{unknown_pic}" alt="No size header.">'), answers), "fake")
+        gone = check_article(_FakeSizeClient(
+            _size_page(f'<img src="{gone_pic}" alt="A gone picture.">'), answers), "fake")
+        helper_broken, helper_unchecked, helper_oversized = _check_image_urls(
+            _FakeSizeSession(answers), [light_pic, heavier_pic, gone_pic])
+        ok = (light["image_oversized"] == [] and not light["warnings"]
+              and heavy["image_oversized"] == [{"url": heavier_pic, "bytes": 400 * 1024},
+                                               {"url": heavy_pic, "bytes": 300 * 1024}]
+              and any("2 images in the article are very heavy" in w for w in heavy["warnings"])
+              and any("heavier.jpg (400 KB), https://example.com/heavy.jpg (300 KB)" in w
+                      for w in heavy["warnings"])
+              and exact["image_oversized"] == []
+              and not any("very heavy" in w for w in exact["warnings"])
+              and unknown["image_oversized"] == [] and unknown["image_broken"] == []
+              and not any("very heavy" in w for w in unknown["warnings"])
+              and gone["image_oversized"] == []
+              and gone["image_broken"] == [{"url": gone_pic, "status": 404}]
+              and helper_broken == [{"url": gone_pic, "status": 404}]
+              and helper_unchecked == []
+              and helper_oversized == [{"url": heavier_pic, "bytes": 400 * 1024}])
+        detail = (f"light: oversized={len(light['image_oversized'])}, warnings={len(light['warnings'])}; "
+                  f"heavy: {heavy['image_oversized']} (warnings={len(heavy['warnings'])}); "
+                  f"exactly 200 KB: oversized={len(exact['image_oversized'])}; "
+                  f"unknown size: oversized={len(unknown['image_oversized'])}; "
+                  f"gone: broken={len(gone['image_broken'])}, oversized={len(gone['image_oversized'])}")
+    except Exception as exc:
+        ok, detail = False, f"{type(exc).__name__}: {exc}"
+    results.append(("Oversized in-body image check (offline synthetic pages)", ok, detail))
+
     print("Zavia agent — smoke test (no token needed)")
     print("-" * 55)
     all_ok = True

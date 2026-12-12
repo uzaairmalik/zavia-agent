@@ -97,6 +97,16 @@
   the <article> tag count, and the text inside <pre> / <code>
   blocks is skipped first (code samples are not prose). A page
   with no <article> tag makes no claim.
+  And it checks the weight of the pictures inside the article
+  body: a picture over 200 KB makes the page slow to load on a
+  phone — and Google ranks fast pages higher, so a heavy cover
+  picture costs readers and ranking at the same time. The size
+  is read from the Content-Length header of the same
+  headers-only fetch the broken-image check already makes, so
+  the weight is known without downloading the picture. A
+  picture whose size is unknown (no Content-Length header) is
+  not judged, and a broken picture is not judged on size
+  either. A warning, not a failure.
 - check_articles(slugs): same checks for several slugs at once.
 - check_sitemap_seo(): same checks for EVERY article in the sitemap
   (a weekly sweep — no slug list to type).
@@ -248,6 +258,16 @@ IMG_SRC_RE = re.compile(r'\bsrc\s*=\s*["\']([^"\']*)["\']', re.IGNORECASE)
 # article are fetched — a picture-heavy article stays quick, and the
 # rest are reported as skipped rather than silently ignored.
 MAX_BODY_IMAGES = 10
+# Oversized in-body images (Day 30): a picture in the article body
+# heavier than this many bytes is a warning. Readers on a phone (and
+# Google, which ranks fast pages higher) pay for every kilobyte, and
+# a cover picture does not need to be half a megabyte to look sharp
+# at article width. The threshold is deliberately generous — a
+# well-compressed article picture is 50-150 KB — so only a real
+# heavyweight warns. The size is read from the Content-Length header
+# of the same headers-only fetch the broken-image check already
+# makes, so checking the weight costs no extra download.
+MAX_IMAGE_BYTES = 200 * 1024
 OG_TITLE_RE = re.compile(r'<meta[^>]+property=["\']og:title["\'][^>]*>', re.IGNORECASE)
 OG_DESC_RE = re.compile(r'<meta[^>]+property=["\']og:description["\'][^>]*>', re.IGNORECASE)
 # Social preview image (Day 10): the picture Facebook/WhatsApp/X show
@@ -704,19 +724,32 @@ def _image_srcs(html_text, page_url):
 
 
 def _check_image_urls(session, urls, timeout=10):
-    """Fetch picture URLs (headers only) and sort them into broken / unchecked.
+    """Fetch picture URLs (headers only) and sort them into broken /
+    unchecked / oversized.
 
     A non-200 status is broken — the picture is gone, so readers see
     a broken image. A fetch that fails outright (timeout, DNS, ...) is
     unchecked — unknown, not broken (the same rule as the og:image
     check, so a slow picture host does not cry wolf).
 
-    Returns (broken, unchecked) — each a list of dicts:
+    A picture that loads but weighs more than MAX_IMAGE_BYTES is
+    oversized (Day 30): the size comes from the Content-Length header
+    of the same headers-only fetch, so the weight is known without
+    downloading the picture. A response with no Content-Length (a
+    chunked reply, or a fake/test response with no headers) has an
+    unknown size, so no size claim is made either way — the same
+    "unknown, not flagged" rule as unchecked. A picture of exactly
+    MAX_IMAGE_BYTES is fine — only a heavier one is oversized. A
+    broken picture is not judged on size (it does not load at all).
+
+    Returns (broken, unchecked, oversized) — each a list of dicts:
     broken:    [{"url": str, "status": int}, ...]
     unchecked: [{"url": str, "error": str}, ...]
+    oversized: [{"url": str, "bytes": int}, ...]   (heaviest first)
     """
     broken = []
     unchecked = []
+    oversized = []
     for url in urls:
         try:
             # stream=True: only the headers are read — the picture
@@ -726,11 +759,31 @@ def _check_image_urls(session, urls, timeout=10):
             try:
                 if resp.status_code != 200:
                     broken.append({"url": url, "status": resp.status_code})
+                else:
+                    # The weight, from the headers already in hand.
+                    # getattr, not resp.headers directly: a fake/test
+                    # response may carry no headers at all, and then
+                    # the size is simply unknown.
+                    headers = getattr(resp, "headers", None)
+                    length = None
+                    if headers is not None:
+                        try:
+                            length = headers.get("Content-Length")
+                        except AttributeError:
+                            length = None
+                    try:
+                        size = int(length) if length is not None else None
+                    except (TypeError, ValueError):
+                        size = None
+                    if size is not None and size > MAX_IMAGE_BYTES:
+                        oversized.append({"url": url, "bytes": size})
             finally:
                 resp.close()
         except Exception as exc:  # network error, timeout, DNS, ...
             unchecked.append({"url": url, "error": str(exc)[:120]})
-    return broken, unchecked
+    # Heaviest first — the worst picture is the one to fix first.
+    oversized.sort(key=lambda item: -item["bytes"])
+    return broken, unchecked, oversized
 
 
 def _schema_nodes(data):
@@ -1180,6 +1233,24 @@ def check_article(client, slug):
       prose). A page with no <article> tag makes no claim (same
       rule as the word count).
 
+    Oversized-image warnings (Day 30) — also warnings, not
+    failures:
+    - A picture inside the article body that weighs more than
+      200 KB: readers on a phone wait for every kilobyte, and
+      Google ranks fast pages higher, so a heavy cover picture
+      costs readers and ranking at the same time. The fix is
+      compressing or resizing the picture (a cover does not need
+      to be half a megabyte to look sharp at article width).
+      The size is read from the Content-Length header of the
+      same headers-only fetch the broken-image check (Day 14)
+      already makes, so the weight is known without downloading
+      the picture. A picture whose size is unknown (no
+      Content-Length header) is not judged, a broken picture is
+      not judged on size, and a fake/test client with no session
+      makes no claim either way — the same rules as the
+      broken-image check. A picture of exactly 200 KB is fine —
+      only a heavier one warns.
+
     Returns a dict:
     {
       "slug": str, "url": str, "status": int|None,
@@ -1202,6 +1273,7 @@ def check_article(client, slug):
       "images_missing_alt": int|None,   # of those, how many have no (or empty) alt text
       "image_broken": [{"url": str, "status": int}, ...],   # body pictures that do not load
       "image_unchecked": [{"url": str, "error": str}, ...],   # body pictures whose fetch failed (unknown, not broken)
+      "image_oversized": [{"url": str, "bytes": int}, ...],   # body pictures over 200 KB, heaviest first (empty when no session or no <article> tag)
       "images_checked": int,   # body pictures actually fetched (0 when no session or no <article> tag)
       "images_skipped": int,   # body pictures over the MAX_BODY_IMAGES cap (not fetched)
       "canonical": str|None, "canonical_found": bool,
@@ -1356,16 +1428,19 @@ def check_article(client, slug):
     # Broken in-body images (Day 14): fetch each picture's URL in the
     # article body (headers only). A fake/test client has no session —
     # then the pictures cannot be fetched, so no claim is made either
-    # way (image_broken / image_unchecked stay empty and no warning
-    # is given). A real client always has one.
+    # way (image_broken / image_unchecked / image_oversized stay empty
+    # and no warning is given). A real client always has one. The
+    # oversized list (Day 30) comes from the same fetch: the
+    # Content-Length header says how heavy each picture is.
     image_srcs = _image_srcs(html_text, info["url"])
     images_skipped = max(0, len(image_srcs) - MAX_BODY_IMAGES)
     image_broken = []
     image_unchecked = []
+    image_oversized = []
     images_checked = 0
     session = getattr(client, "session", None)
     if session is not None and info["status"] == 200 and image_srcs:
-        image_broken, image_unchecked = _check_image_urls(session, image_srcs[:MAX_BODY_IMAGES])
+        image_broken, image_unchecked, image_oversized = _check_image_urls(session, image_srcs[:MAX_BODY_IMAGES])
         images_checked = min(len(image_srcs), MAX_BODY_IMAGES)
     warnings = []
     if info["status"] == 200:
@@ -1427,6 +1502,20 @@ def check_article(client, slug):
         if images_skipped:
             plural = "image" if images_skipped == 1 else "images"
             warnings.append(f"{images_skipped} more {plural} in the article were not checked (over the {MAX_BODY_IMAGES}-picture cap)")
+        # Oversized in-body images (Day 30): a picture over 200 KB
+        # makes the page slow on a phone, and Google ranks fast
+        # pages higher. The warning names the heaviest pictures
+        # and their sizes, so the fix is obvious — compress or
+        # resize the picture.
+        if image_oversized:
+            count = len(image_oversized)
+            plural = "image" if count == 1 else "images"
+            verb = "is" if count == 1 else "are"
+            shown = ", ".join(
+                f"{item['url']} ({item['bytes'] // 1024} KB)"
+                for item in image_oversized[:3])
+            extra = f" (+{count - 3} more)" if count > 3 else ""
+            warnings.append(f"{count} {plural} in the article {verb} very heavy ({shown}{extra}) — heavy pictures make the page slow on a phone and Google ranks fast pages higher; compress or resize the picture")
         if h1_count == 0:
             warnings.append("no <h1> heading — Google uses the H1 to understand what the page is about")
         elif h1_count > 1:
@@ -1566,6 +1655,7 @@ def check_article(client, slug):
         "images_missing_alt": images_missing_alt,
         "image_broken": image_broken,
         "image_unchecked": image_unchecked,
+        "image_oversized": image_oversized,
         "images_checked": images_checked,
         "images_skipped": images_skipped,
         "canonical": canonical,
@@ -1670,7 +1760,7 @@ def _failed_result(slug, exc):
         "h2_count": None, "heading_levels": None, "heading_skips": [],
         "long_paragraphs": None, "long_paragraph_count": None,
         "image_count": None, "images_missing_alt": None,
-        "image_broken": [], "image_unchecked": [],
+        "image_broken": [], "image_unchecked": [], "image_oversized": [],
         "images_checked": 0, "images_skipped": 0,
         "canonical": None,
         "canonical_found": False, "canonical_matches": False,

@@ -76,6 +76,7 @@ LOWER_IS_BETTER = (
     "anchor_text_issues",
     "placeholder_text_issues",
     "readability_issues",
+    "image_size_issues",
     "page_issues",
     "pages_failed",
     "pages_warned",
@@ -121,6 +122,7 @@ def run_audit(client=None, link_sample=10):
                  broken_image_issues, noindex_issues, title_h1_issues,
                  heading_issues, internal_link_issues, anchor_text_issues,
                  placeholder_text_issues, readability_issues,
+                 image_size_issues,
                  total_issues, fail_issues, warn_issues},
       "issues": [issue dict, ...],   # fails first, then warnings
       "checks": {"sitemap": str, "articles": str, "pages": str, "junk": str},
@@ -419,6 +421,27 @@ def run_audit(client=None, link_sample=10):
                 f"article:{slug}:long-paragraphs", "warn", "long-paragraphs", slug,
                 f"Article '{slug}' has {len(long_paragraphs)} paragraph(s) that run on too long ({shown}{extra}) — long paragraphs are hard to read on a phone; break them into shorter ones so readers (and Google) can scan the article.",
             ))
+        # Oversized in-body images (Day 30): a picture over 200 KB
+        # makes the page slow on a phone, and Google ranks fast
+        # pages higher. A warning, not a failure: the article
+        # loads, it just asks more of the reader's connection than
+        # it should. One issue per article, so compressing the
+        # heavy pictures shows as "improved" next run. Only
+        # pictures that load and report a size are judged (a
+        # broken picture, or one with no Content-Length header,
+        # is not in the list). The issue names the heaviest
+        # pictures, so the fix is obvious.
+        oversized_images = result.get("image_oversized") or []
+        if oversized_images:
+            shown = ", ".join(
+                f"{item['url']} ({item['bytes'] // 1024} KB)"
+                for item in oversized_images[:3])
+            extra = (f" (+{len(oversized_images) - 3} more)"
+                     if len(oversized_images) > 3 else "")
+            issues.append(_issue(
+                f"article:{slug}:oversized-image", "warn", "oversized-image", slug,
+                f"Article '{slug}' has {len(oversized_images)} very heavy picture(s) in its body ({shown}{extra}) — heavy pictures make the page slow on a phone and Google ranks fast pages higher; compress or resize the picture.",
+            ))
     # Non-article pages (Day 15): tools, games, guides, Quran pages
     # and the homepage — the pages the article checks never see. A
     # 404, a missing title or a missing canonical is a FAIL (the page
@@ -627,6 +650,10 @@ def run_audit(client=None, link_sample=10):
                 1 for i in issues
                 if i["kind"] == "long-paragraphs"
             ),
+            "image_size_issues": sum(
+                1 for i in issues
+                if i["kind"] == "oversized-image"
+            ),
             "page_issues": sum(
                 1 for i in issues
                 if i["kind"].startswith("page-")
@@ -780,6 +807,7 @@ def _count_rows(audit):
         ("Articles with links that use generic anchor text (\"click here\", \"read more\" — Google reads anchor text to understand the linked page; use words that describe where the link goes)", counts["anchor_text_issues"]),
         ("Articles with leftover draft text in the body (\"lorem ipsum\", \"coming soon\", \"[insert ...]\", \"TODO:\" — a published article that still carries these reads like a draft that went live by mistake)", counts["placeholder_text_issues"]),
         ("Articles with paragraphs that run on too long (over 150 words in one paragraph — a wall of text that is hard to read on a phone; break them into shorter ones so readers and Google can scan the article)", counts["readability_issues"]),
+        ("Articles with very heavy pictures in the body (over 200 KB — heavy pictures make the page slow on a phone and Google ranks fast pages higher; compress or resize the picture)", counts["image_size_issues"]),
         ("Non-article pages checked (title, meta description, H1 count, canonical)", counts["pages_checked"]),
         ("Non-article pages failed (404 / no title / no canonical)", counts["pages_failed"]),
         ("Non-article pages with warnings (missing or odd-length description, wrong H1 count, canonical pointing elsewhere)", counts["pages_warned"]),

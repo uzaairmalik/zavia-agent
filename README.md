@@ -229,6 +229,18 @@ ones, one idea per paragraph. A paragraph of exactly 150 words is fine
 count, and the text inside `<pre>` / `<code>` blocks is skipped first —
 code samples are not prose. A page with no `<article>` tag makes no
 readability claim.
+And an oversized-image check: every picture inside the article body
+is weighed, and a picture over 200 KB warns that it is very heavy —
+heavy pictures make the page slow on a phone, and Google ranks fast
+pages higher, so a heavy cover picture costs readers and ranking at
+the same time. The warning names the heaviest pictures and their sizes
+(heaviest first), so the fix is obvious: compress or resize the
+picture. The weight is read from the `Content-Length` header of the
+same headers-only fetch the broken-image check already makes, so the
+picture itself is never downloaded. A picture of exactly 200 KB is
+fine — only a heavier one warns. A picture whose reply carries no
+`Content-Length` header has an unknown size and is not judged, and a
+broken picture is not judged on size either.
 
 ### Full SEO audit (every article in the sitemap)
 
@@ -281,7 +293,9 @@ the same way. It also tracks leftover draft text in the article body
 finishing the section or removing the leftover words shows up as
 "improved" the same way. It also tracks paragraphs that run on too
 long (over 150 words in one paragraph) as issues, so breaking them
-into shorter ones shows up as "improved" the same way. Exit code is 1 when any article fails (missing title,
+into shorter ones shows up as "improved" the same way. It also tracks
+very heavy pictures inside the article body (over 200 KB) as issues,
+so compressing them shows up as "improved" the same way. Exit code is 1 when any article fails (missing title,
 canonical, or a 404), so you can run it in a script. It takes about a
 minute or two (one quick request per article, plus one more per article
 to check its preview picture actually loads).
