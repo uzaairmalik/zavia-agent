@@ -2216,6 +2216,64 @@ def main():
         ok, detail = False, f"{type(exc).__name__}: {exc}"
     results.append(("Long-paragraph (readability) check (offline synthetic pages)", ok, detail))
 
+    # 28. URL-quality check (Day 29 — offline synthetic sitemap, no
+    # network). Every check so far judges what is ON a page — this
+    # one judges the address itself: Google reads the words in a
+    # URL, so the tidy form is lowercase words joined by hyphens.
+    # A tidy sitemap (homepage, a normal article, a tools page, a
+    # slug of exactly 75 characters) flags nothing; an untidy one
+    # flags capitals, an underscore, percent-encoding, a query
+    # string, a fragment, a double slash, a trailing slash and a
+    # 76-character slug — each with its reason in plain words. The
+    # helper itself: a tidy URL gives an empty list.
+    try:
+        from zavia_agent.seo import _url_issues, check_url_quality
+
+        class _FakeSitemapClient:
+            def __init__(self, urls):
+                self._urls = urls
+
+            def get_sitemap_urls(self):
+                return list(self._urls)
+
+        tidy = check_url_quality(_FakeSitemapClient([
+            "https://zaviamagazine.dev/",
+            "https://zaviamagazine.dev/article/how-to-learn-python-fast",
+            "https://zaviamagazine.dev/tools/qr-code-generator",
+            "https://zaviamagazine.dev/article/" + "a" * 75,
+        ]))
+        untidy = check_url_quality(_FakeSitemapClient([
+            "https://zaviamagazine.dev/article/My-First-Post",
+            "https://zaviamagazine.dev/article/my_first_post",
+            "https://zaviamagazine.dev/article/my%20post",
+            "https://zaviamagazine.dev/article/my-post?page=1",
+            "https://zaviamagazine.dev/article/my-post#section",
+            "https://zaviamagazine.dev//article/my-post",
+            "https://zaviamagazine.dev/article/my-post/",
+            "https://zaviamagazine.dev/article/" + "b" * 76,
+            "https://zaviamagazine.dev/article/a-perfectly-fine-post",
+        ]))
+        reasons = " | ".join("; ".join(item["issues"]) for item in untidy["flagged"])
+        ok = (tidy["total_urls"] == 4 and tidy["flagged"] == [] and tidy["clean"] == 4
+              and tidy["ok"] is True
+              and untidy["total_urls"] == 9 and len(untidy["flagged"]) == 8
+              and untidy["clean"] == 1 and untidy["ok"] is False
+              and "capital letters" in reasons
+              and "underscore" in reasons
+              and "percent-encoding" in reasons
+              and "query string" in reasons
+              and "fragment" in reasons
+              and "double slash" in reasons
+              and "trailing slash" in reasons
+              and "very long slug (76 characters" in reasons
+              and _url_issues("https://zaviamagazine.dev/article/how-to-learn-python-fast") == []
+              and _url_issues("https://zaviamagazine.dev/") == [])
+        detail = (f"tidy: {tidy['clean']}/{tidy['total_urls']} clean, ok={tidy['ok']}; "
+                  f"untidy: {len(untidy['flagged'])} flagged, {untidy['clean']} clean, ok={untidy['ok']}")
+    except Exception as exc:
+        ok, detail = False, f"{type(exc).__name__}: {exc}"
+    results.append(("URL-quality check (offline synthetic sitemap)", ok, detail))
+
     print("Zavia agent — smoke test (no token needed)")
     print("-" * 55)
     all_ok = True

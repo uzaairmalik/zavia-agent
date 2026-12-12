@@ -171,6 +171,13 @@
   sluggish or slow — Google ranks fast pages higher, so a page that
   takes seconds to answer is worth knowing about. A page that could
   not be fetched is "unchecked", not slow.
+- check_url_quality(): read every URL in the sitemap (one sitemap
+  read, no per-page fetch) and flag the addresses themselves when
+  they are untidy — capital letters, underscores, spaces or
+  percent-encoding, a query string or fragment, a double slash, a
+  trailing slash, or a very long last segment. Google reads the
+  words in a URL, and a clean lowercase hyphenated address is the
+  one it (and readers) can read, share and type.
 
 Nothing here needs a token — these are plain public-page checks.
 """
@@ -3459,6 +3466,118 @@ def check_page_speed(client=None, slug=None, sample=SPEED_SAMPLE_ARTICLES, timeo
         "unchecked": unchecked,
         "average_ms": average_ms,
         "slowest": slowest,
+        "ok": ok,
+        "summary": "; ".join(parts) + ".",
+    }
+
+
+# ---------------------------------------------------------------- URL quality
+# (Day 29): the addresses themselves. Every check so far fetches a
+# page and judges what is ON it — none of them judges the URL in
+# the sitemap. Google reads the words in a URL to understand the
+# page, and readers share and type addresses, so the tidy form is
+# lowercase words joined by hyphens, with nothing extra riding
+# along. The untidy forms this flags, per sitemap URL:
+# - capital letters in the path (/article/My-Post) — the same page
+#   at two capitalisations is two addresses to Google, so links and
+#   ranking signals split between them;
+# - underscores (/article/my_post) — Google treats a hyphen as a
+#   word separator but an underscore as part of the word, so
+#   "my_post" reads as one word nobody searches for;
+# - a space or percent-encoding in the path (/article/my%20post) —
+#   hard to read, hard to share, and a sign the slug was never
+#   cleaned up;
+# - a query string or fragment (?page=1, #section) — a sitemap
+#   should list the clean canonical address, not a variation of it;
+# - a double slash in the path (//article/...) — a malformed
+#   address that can load as a different page;
+# - a trailing slash (/article/my-post/) — Zavia's own addresses
+#   carry none, so one with a slash is a second address for the
+#   same page (the homepage "/" itself is fine, of course);
+# - a very long last segment (over 75 characters) — hard to read
+#   and share, and Google cuts long URLs off in search results.
+#   The threshold is generous on purpose: Zavia's longest live
+#   slug is 73 characters, so only a real outlier warns.
+# One sitemap read, no per-page fetch — this takes seconds. An
+# untidy URL is a warning, not a failure: the page loads and
+# ranks, its address is just working against it. Fixing one means
+# renaming the slug in the admin panel and letting the old address
+# redirect — never rename a slug that already ranks without that
+# redirect, or its traffic goes with it.
+URL_SLUG_MAX_CHARS = 75
+
+
+def _url_issues(url):
+    """The untidy things about one sitemap URL, as plain words — or [].
+
+    Returns a list of issue strings (e.g. "capital letters in the
+    path", "underscore in the path — hyphens separate words for
+    Google, underscores join them"), in the order checked above.
+    An empty list means the address is tidy: lowercase, hyphenated,
+    no query string, no trailing slash, a readable length.
+    """
+    parsed = urlparse(url or "")
+    path = parsed.path or ""
+    issues = []
+    if any(char.isupper() for char in path):
+        issues.append("capital letters in the path")
+    if "_" in path:
+        issues.append("underscore in the path — hyphens separate words for Google, underscores join them")
+    if " " in path or "%" in path:
+        issues.append("space or percent-encoding in the path")
+    if parsed.query:
+        issues.append("query string in the sitemap URL")
+    if parsed.fragment:
+        issues.append("fragment (#...) in the sitemap URL")
+    if "//" in path:
+        issues.append("double slash in the path")
+    if len(path) > 1 and path.endswith("/"):
+        issues.append("trailing slash (Zavia addresses carry none)")
+    slug = path.strip("/").split("/")[-1] if path.strip("/") else ""
+    if len(slug) > URL_SLUG_MAX_CHARS:
+        issues.append(f"very long slug ({len(slug)} characters — over {URL_SLUG_MAX_CHARS})")
+    return issues
+
+
+def check_url_quality(client=None):
+    """Flag every untidy URL in the sitemap (see the note above).
+
+    Reads the sitemap once — no per-page fetch — and judges each
+    address itself: capitals, underscores, spaces/percent-encoding,
+    query strings, fragments, double slashes, trailing slashes and
+    very long slugs.
+
+    Returns a dict:
+    {
+      "total_urls": int,   # URLs in the sitemap
+      "flagged": [{"url": str, "issues": [str, ...]}, ...],
+                           # the untidy ones, in sitemap order
+      "clean": int,        # URLs with nothing untidy about them
+      "ok": bool,   # True when no URL is flagged
+      "summary": str,
+    }
+    An untidy URL is a warning, not a failure — the page loads and
+    ranks, its address is just working against it.
+    """
+    client = client or ZaviaClient()
+    urls = client.get_sitemap_urls()
+    flagged = []
+    for url in urls:
+        issues = _url_issues(url)
+        if issues:
+            flagged.append({"url": url, "issues": issues})
+    clean = len(urls) - len(flagged)
+    ok = not flagged
+    parts = [f"Checked {len(urls)} URL(s) in the sitemap"]
+    if flagged:
+        parts.append(f"{len(flagged)} with an untidy address")
+    else:
+        parts.append("every address is tidy (lowercase, hyphenated, no query string, readable length)")
+    parts.append(f"{clean} clean")
+    return {
+        "total_urls": len(urls),
+        "flagged": flagged,
+        "clean": clean,
         "ok": ok,
         "summary": "; ".join(parts) + ".",
     }

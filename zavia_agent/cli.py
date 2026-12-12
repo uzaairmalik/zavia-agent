@@ -25,6 +25,7 @@ Or run one job directly (no menu):
     python -m zavia_agent.cli --stale-check
     python -m zavia_agent.cli --speed-check
     python -m zavia_agent.cli --speed-check my-article-slug
+    python -m zavia_agent.cli --url-check
     python -m zavia_agent.cli --list
     python -m zavia_agent.cli --publish examples/sample-article.md
     python -m zavia_agent.cli --update update.json
@@ -48,7 +49,8 @@ from .seo import (check_article, check_articles, check_crawl_files,
                    check_sitemap, check_sitemap_coverage,
                    check_sitemap_live, check_sitemap_noindex,
                    check_sitemap_pages, check_sitemap_seo,
-                   check_page_speed, check_stale_articles, find_junk_articles)
+                   check_page_speed, check_stale_articles, check_url_quality,
+                   find_junk_articles)
 
 
 # ---------------------------------------------------------------- front-matter
@@ -552,6 +554,27 @@ def do_speed_check(client, slug=None):
     return report
 
 
+def do_url_check(client):
+    """Flag every untidy URL in the sitemap; print each one.
+
+    Returns the report dict (so --url-check can exit non-zero when
+    a URL is untidy — a warning, not a failure: the page loads and
+    ranks, its address is just working against it).
+    """
+    print("\nURL-quality check — every address in the sitemap (Google reads the words in a URL, so lowercase hyphenated addresses are the tidy form)...")
+    report = check_url_quality(client)
+    print("\n" + report["summary"])
+    if report["flagged"]:
+        print("Untidy addresses (the page loads, but its address works against it):")
+        for item in report["flagged"]:
+            print(f"  - {item['url']}")
+            print(f"    {'; '.join(item['issues'])}")
+        print("\nFix one by renaming the slug in the admin panel — and only "
+              "with a redirect from the old address, or a slug that already "
+              "ranks takes its traffic with it.")
+    return report
+
+
 def do_config(client):
     print("\nConfig / status")
     print(f"  Site (base URL): {client.base_url}")
@@ -629,6 +652,7 @@ MENU = """
  19  Stale articles check (articles not updated in over 180 days — refresh candidates)
  20  Redirect check (one article's internal links that redirect — Google prefers direct links)
  21  Page-speed check (how fast the homepage + a sample of articles load — Google ranks fast pages higher)
+ 22  URL-quality check (every sitemap address — capitals, underscores, query strings, very long slugs)
   0  Exit
 =============================================
 """
@@ -705,8 +729,10 @@ def interactive(client):
             elif choice == "21":
                 slug = input("Article slug to time (or press Enter for the homepage + a sample of articles): ").strip()
                 do_speed_check(client, slug or None)
+            elif choice == "22":
+                do_url_check(client)
             else:
-                print(f"'{choice}' is not on the menu. Pick a number 0-21.")
+                print(f"'{choice}' is not on the menu. Pick a number 0-22.")
         except FileNotFoundError as exc:
             print(f"\nFile not found: {exc.filename or exc}. Check the path and try again.")
         except ZaviaError as exc:
@@ -759,6 +785,8 @@ def main(argv=None):
     parser.add_argument("--speed-check", metavar="SLUG", nargs="?", const="",
                         help="Time how fast the pages load (no SLUG = homepage + a sample of articles from the sitemap; "
                              "a SLUG times that one article) and exit.")
+    parser.add_argument("--url-check", action="store_true",
+                        help="Check every URL in the sitemap for an untidy address (capitals, underscores, query strings, very long slugs) and exit.")
     args = parser.parse_args(argv)
 
     client = ZaviaClient()
@@ -792,6 +820,9 @@ def main(argv=None):
             return 0 if report["ok"] else 1
         if args.speed_check is not None:
             report = do_speed_check(client, args.speed_check or None)
+            return 0 if report["ok"] else 1
+        if args.url_check:
+            report = do_url_check(client)
             return 0 if report["ok"] else 1
         if args.seo:
             if args.all:

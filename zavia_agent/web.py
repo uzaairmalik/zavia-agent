@@ -22,7 +22,8 @@ from .report import REPORTS_DIR, latest_report_info, list_reports
 from .seo import (check_crawl_files, check_external_links, check_redirects,
                    check_sitemap, check_sitemap_coverage,
                    check_sitemap_live, check_sitemap_noindex,
-                   check_sitemap_pages, check_page_speed, check_stale_articles)
+                   check_sitemap_pages, check_page_speed, check_stale_articles,
+                   check_url_quality)
 
 app = Flask(__name__)
 
@@ -110,6 +111,9 @@ PAGE = """<!doctype html>
 <button type="submit">Check page speed (how fast the pages load — Google ranks fast pages higher)</button></form>
 <p class="note">The homepage plus a sample of articles spread across the sitemap, each timed for time-to-first-byte, total load time and size. A page over 3 seconds is slow; timing is noisy, so re-run before treating one slow result as a real problem. Takes a few seconds.</p>
 {% if speed_msg %}<p class="msg">{{ speed_msg }}</p>{% endif %}
+<form method="post" action="/url-check"><button type="submit">Check the URLs (every sitemap address — capitals, underscores, query strings, very long slugs)</button></form>
+<p class="note">Google reads the words in a URL, so the tidy address is lowercase words joined by hyphens, with nothing extra riding along. This reads the sitemap once and flags any address that is not — no page fetching, takes seconds.</p>
+{% if url_msg %}<p class="msg">{{ url_msg }}</p>{% endif %}
 <form method="post" action="/redirects">
 <label>Article slug (leave empty to scan the homepage) <input name="slug" placeholder="my-article-slug"></label>
 <button type="submit">Check for redirecting links (internal links that 301/302 — Google prefers direct links)</button></form>
@@ -199,7 +203,7 @@ def home():
     return render_template_string(
         PAGE, health=health, health_error=health_error,
         article_count=article_count, token_set=bool(client.token),
-        publish_msg="", seo_msg="", sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", external_msg="", stale_msg="", redirects_msg="", speed_msg="", reports=latest_report_info(),
+        publish_msg="", seo_msg="", sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", external_msg="", stale_msg="", redirects_msg="", speed_msg="", url_msg="", reports=latest_report_info(),
     )
 
 
@@ -256,7 +260,7 @@ def publish():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg=msg, seo_msg="",
-        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", external_msg="", stale_msg="", redirects_msg="", speed_msg="", reports=latest_report_info(),
+        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", external_msg="", stale_msg="", redirects_msg="", speed_msg="", url_msg="", reports=latest_report_info(),
     )
 
 
@@ -284,7 +288,7 @@ def seo():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg="", seo_msg=msg,
-        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", external_msg="", stale_msg="", redirects_msg="", speed_msg="", reports=latest_report_info(),
+        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", external_msg="", stale_msg="", redirects_msg="", speed_msg="", url_msg="", reports=latest_report_info(),
     )
 
 
@@ -325,7 +329,7 @@ def sitemap_check():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg="", seo_msg="",
-        sitemap_msg=msg, crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", external_msg="", stale_msg="", redirects_msg="", speed_msg="", reports=latest_report_info(),
+        sitemap_msg=msg, crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", external_msg="", stale_msg="", redirects_msg="", speed_msg="", url_msg="", reports=latest_report_info(),
     )
 
 
@@ -359,7 +363,7 @@ def crawl_check():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg="", seo_msg="",
-        sitemap_msg="", crawl_msg=msg, pages_msg="", noindex_msg="", coverage_msg="", external_msg="", stale_msg="", redirects_msg="", speed_msg="", reports=latest_report_info(),
+        sitemap_msg="", crawl_msg=msg, pages_msg="", noindex_msg="", coverage_msg="", external_msg="", stale_msg="", redirects_msg="", speed_msg="", url_msg="", reports=latest_report_info(),
     )
 
 
@@ -393,7 +397,7 @@ def pages_check():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg="", seo_msg="",
-        sitemap_msg="", crawl_msg="", pages_msg=msg, noindex_msg="", coverage_msg="", external_msg="", stale_msg="", redirects_msg="", speed_msg="", reports=latest_report_info(),
+        sitemap_msg="", crawl_msg="", pages_msg=msg, noindex_msg="", coverage_msg="", external_msg="", stale_msg="", redirects_msg="", speed_msg="", url_msg="", reports=latest_report_info(),
     )
 
 
@@ -428,7 +432,7 @@ def noindex_check():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg="", seo_msg="",
-        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg=msg, coverage_msg="", external_msg="", stale_msg="", redirects_msg="", speed_msg="", reports=latest_report_info(),
+        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg=msg, coverage_msg="", external_msg="", stale_msg="", redirects_msg="", speed_msg="", url_msg="", reports=latest_report_info(),
     )
 
 
@@ -467,7 +471,7 @@ def coverage_check():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg="", seo_msg="",
-        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg=msg, external_msg="", stale_msg="", redirects_msg="", speed_msg="", reports=latest_report_info(),
+        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg=msg, external_msg="", stale_msg="", redirects_msg="", speed_msg="", url_msg="", reports=latest_report_info(),
     )
 
 
@@ -512,7 +516,7 @@ def speed_check():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg="", seo_msg="",
-        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", external_msg="", stale_msg="", speed_msg=msg, redirects_msg="", reports=latest_report_info(),
+        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", external_msg="", stale_msg="", speed_msg=msg, url_msg="", redirects_msg="", reports=latest_report_info(),
     )
 
 
@@ -557,7 +561,7 @@ def redirects():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg="", seo_msg="",
-        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", external_msg="", stale_msg="", redirects_msg=msg, speed_msg="", reports=latest_report_info(),
+        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", external_msg="", stale_msg="", redirects_msg=msg, speed_msg="", url_msg="", reports=latest_report_info(),
     )
 
 
@@ -595,7 +599,39 @@ def external_links():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg="", seo_msg="",
-        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", external_msg=msg, stale_msg="", redirects_msg="", speed_msg="", reports=latest_report_info(),
+        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", external_msg=msg, stale_msg="", redirects_msg="", speed_msg="", url_msg="", reports=latest_report_info(),
+    )
+
+
+@app.route("/url-check", methods=["POST"])
+def url_check():
+    """Flag every untidy URL in the sitemap."""
+    client = _client()
+    try:
+        report = check_url_quality(client)
+        lines = [report["summary"]]
+        if report["flagged"]:
+            lines.append("Untidy addresses (the page loads, but its address works against it):")
+            for item in report["flagged"]:
+                lines.append(f"  - {item['url']}")
+                lines.append(f"    {'; '.join(item['issues'])}")
+            lines.append("Fix one by renaming the slug in the admin panel — and only "
+                         "with a redirect from the old address, or a slug that already "
+                         "ranks takes its traffic with it.")
+        msg = "\n".join(lines)
+    except ZaviaError as exc:
+        msg = "URL-quality check failed:\n" + str(exc)
+    except Exception as exc:
+        msg = f"Unexpected error ({type(exc).__name__}): {exc}"
+    try:
+        health = check_site(client, retries=1, delay=0)
+        article_count = health["sitemap"].get("count")
+    except Exception:
+        health, article_count = None, None
+    return render_template_string(
+        PAGE, health=health, health_error="", article_count=article_count,
+        token_set=bool(client.token), publish_msg="", seo_msg="",
+        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", external_msg="", stale_msg="", redirects_msg="", speed_msg="", url_msg=msg, reports=latest_report_info(),
     )
 
 
@@ -629,7 +665,7 @@ def stale_check():
     return render_template_string(
         PAGE, health=health, health_error="", article_count=article_count,
         token_set=bool(client.token), publish_msg="", seo_msg="",
-        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", external_msg="", stale_msg=msg, redirects_msg="", speed_msg="", reports=latest_report_info(),
+        sitemap_msg="", crawl_msg="", pages_msg="", noindex_msg="", coverage_msg="", external_msg="", stale_msg=msg, redirects_msg="", speed_msg="", url_msg="", reports=latest_report_info(),
     )
 
 

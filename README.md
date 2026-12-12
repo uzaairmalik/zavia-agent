@@ -3,7 +3,7 @@
 A small, friendly, ready-to-use agent for the **Zavia blog**
 ([zaviamagazine.dev](https://zaviamagazine.dev)).
 
-It does seventeen useful jobs, and nothing else:
+It does eighteen useful jobs, and nothing else:
 
 1. **Health check** — is the site up? (homepage, sitemap, API)
 2. **Publish / update articles** — from a Markdown file or a JSON file
@@ -22,6 +22,7 @@ It does seventeen useful jobs, and nothing else:
 15. **Stale articles check** — every article's last-updated date from the sitemap, so the articles not touched in over 180 days show up oldest first as refresh candidates (Google rewards fresh content — a 2025 guide slowly slides down the results until it gets new facts and a new date)
 16. **Redirect check** — one article's (or the homepage's) internal links that answer 301/302 instead of loading directly, with the address each one points at: the broken-link scan follows redirects silently, so a link that 301s to a renamed slug looked "OK" there — this one catches it, so the link can be updated to the final address
 17. **Page-speed check** — how fast the pages load: the homepage plus a sample of articles spread across the sitemap (or one article, when a slug is given), each timed for time-to-first-byte, total load time and size — Google ranks fast pages higher, so a page that takes over 3 seconds to answer is worth knowing about
+18. **URL-quality check** — every address in the sitemap judged on its own: capital letters, underscores, spaces or percent-encoding, a query string or fragment, a double slash, a trailing slash, or a very long slug (Google reads the words in a URL, so the tidy address is lowercase words joined by hyphens)
 
 Built for Uzair (BCS student, Pakistan). Simple English, a little Roman
 Urdu where natural, and it never crashes on a bad input — it explains
@@ -81,6 +82,7 @@ python -m zavia_agent.cli
  19  Stale articles check (articles not updated in over 180 days — refresh candidates)
  20  Redirect check (one article's internal links that redirect — Google prefers direct links)
  21  Page-speed check (how fast the homepage + a sample of articles load — Google ranks fast pages higher)
+ 22  URL-quality check (every sitemap address — capitals, underscores, query strings, very long slugs)
   0  Exit
 =============================================
 ```
@@ -111,6 +113,7 @@ python -m zavia_agent.cli --redirects my-article-slug   # one article's internal
 python -m zavia_agent.cli --redirects   # scan the homepage's internal links for redirects
 python -m zavia_agent.cli --speed-check   # how fast the homepage + a sample of articles load
 python -m zavia_agent.cli --speed-check my-article-slug   # time that one article
+python -m zavia_agent.cli --url-check   # every sitemap address: capitals, underscores, query strings, very long slugs
 python -m zavia_agent.cli --junk
 python -m zavia_agent.cli --list
 python -m zavia_agent.cli --publish examples/sample-article.md
@@ -608,6 +611,17 @@ Verdicts, on total time:
 
 Timing is noisy — one slow result can be a cold Netlify start or a slow network on this end, not a slow page. Re-run before treating a slow page as a real problem; a page that is slow on two runs in a row is the one to look at. The check measures the HTML only, not the images, scripts and stylesheets the browser then downloads — a page can be fast here and still feel slow in a browser, and the other way round. The dashboard has the same check as a button in its SEO card, with an optional slug box.
 
+### URL-quality check (every sitemap address)
+
+```bash
+python -m zavia_agent.cli --url-check
+# URL-quality check — every address in the sitemap (Google reads the words in a URL, so lowercase hyphenated addresses are the tidy form)...
+#
+# Checked 713 URL(s) in the sitemap; every address is tidy (lowercase, hyphenated, no query string, readable length); 713 clean.
+```
+
+Every check above fetches a page and judges what is *on* it — none of them judges the address itself. Google reads the words in a URL to understand the page, and readers share and type addresses, so the tidy form is lowercase words joined by hyphens, with nothing extra riding along. This check reads the sitemap once (no per-page fetch — it takes seconds) and flags any address with capital letters (the same page at two capitalisations is two addresses to Google, so its signals split), an underscore (Google treats a hyphen as a word separator but an underscore as part of the word, so `my_post` reads as one word nobody searches for), a space or percent-encoding (`my%20post`), a query string or fragment (a sitemap should list the clean canonical address, not a variation), a double slash, a trailing slash (Zavia's own addresses carry none, so one with a slash is a second address for the same page), or a very long slug (over 75 characters — hard to read and share, and Google cuts long URLs off in search results; the threshold is generous, so only a real outlier warns). An untidy URL is a warning, not a failure (exit code 1): the page loads and ranks, its address is just working against it. Fix one by renaming the slug in the admin panel — and only with a redirect from the old address, or a slug that already ranks takes its traffic with it. The dashboard has the same check as a button in its SEO card.
+
 ### Web dashboard
 
 ```bash
@@ -619,7 +633,7 @@ Home page shows site health + article count, a form to publish an
 article, and buttons to run the SEO check, the sitemap liveness
 check, the crawl-files check, the pages check, the noindex check, the
 sitemap coverage check, the stale articles check, the redirect check,
-the external-link scan and the page-speed check.
+the external-link scan, the page-speed check and the URL-quality check.
 
 ### Smoke test (no token needed)
 
